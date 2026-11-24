@@ -163,6 +163,7 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 #if canImport(WinSDK)
 import WinSDK
 #endif
+import CDirect2D
 
 // MARK: - Geometry Primitives
 
@@ -351,7 +352,11 @@ public enum CGBlendMode: Int32, Sendable {
 // MARK: - CGPath & Vector Geometry
 
 /// Vector path representation, mapped to `ID2D1PathGeometry` on Windows (`CoreGraphics.CGPath`).
-public final class CGPath: @unchecked Sendable {
+public final class CGPath: Equatable, @unchecked Sendable {
+    public static func == (lhs: CGPath, rhs: CGPath) -> Bool {
+        lhs.elements == rhs.elements
+    }
+
     public enum Element: Equatable, Sendable {
         case moveToPoint(CGPoint)
         case addLineToPoint(CGPoint)
