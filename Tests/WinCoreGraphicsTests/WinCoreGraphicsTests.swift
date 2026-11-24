@@ -1,8 +1,8 @@
 import Testing
-@testable import CoreGraphics
+@testable import WinCoreGraphics
 
-@Suite("CoreGraphicsTests")
-struct CoreGraphicsTests {
+@Suite("WinCoreGraphicsTests")
+struct WinCoreGraphicsTests {
     @Test
     func testGeometryInitialization() {
         let point = CGPoint(x: 10, y: 20)

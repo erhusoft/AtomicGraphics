@@ -2,19 +2,19 @@
 import PackageDescription
 
 let package = Package(
-    name: "CoreGraphics",
+    name: "WinCoreGraphics",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "CoreGraphics", targets: ["CoreGraphics"]),
+        .library(name: "WinCoreGraphics", targets: ["WinCoreGraphics"]),
     ],
     targets: [
         .target(
-            name: "CoreGraphics",
+            name: "WinCoreGraphics",
             dependencies: []
         ),
         .testTarget(
-            name: "CoreGraphicsTests",
-            dependencies: ["CoreGraphics"]
+            name: "WinCoreGraphicsTests",
+            dependencies: ["WinCoreGraphics"]
         ),
     ]
 )
