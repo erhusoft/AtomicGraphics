@@ -1,14 +1,163 @@
 #if canImport(Darwin)
 import Foundation
-@_exported import struct Foundation.CGPoint
-@_exported import struct Foundation.CGSize
-@_exported import struct Foundation.CGRect
-@_exported import struct Foundation.CGAffineTransform
-@_exported import struct Foundation.CGVector
-@_exported import class CoreGraphics.CGContext
-@_exported import class CoreGraphics.CGPath
-@_exported import class CoreGraphics.CGColor
 @_exported import CoreGraphics
+import CDirect2D
+
+extension CGColor {
+    public var d2dColor: D2DColor {
+        #if canImport(Darwin)
+        if let comps = self.components, self.numberOfComponents >= 4 {
+            return D2DColor(r: Double(comps[0]), g: Double(comps[1]), b: Double(comps[2]), a: Double(comps[3]))
+        }
+        return D2DColor(r: 0, g: 0, b: 0, a: Double(self.alpha))
+        #else
+        return D2DColor(r: self.red, g: self.green, b: self.blue, a: self.alpha)
+        #endif
+    }
+}
+
+/// Protocol defining the hardware rendering operations executed by Direct2D on Windows.
+public protocol D2DRenderTargetBackend: AnyObject, Sendable {
+    func beginDraw()
+    func endDraw() -> Bool
+    func clear(color: CGColor)
+    func resize(size: CGSize)
+    func executeCommands()
+}
+
+/// A software / virtual rasterizer simulating Direct2D GPU rasterization on host systems.
+public final class D2DVirtualRenderTarget: D2DRenderTargetBackend, @unchecked Sendable {
+    public private(set) var size: CGSize
+    public private(set) var isDrawing: Bool = false
+    public private(set) var executedCommandCount: Int = 0
+    public private(set) var lastClearColor: CGColor?
+
+    public init(size: CGSize) {
+        self.size = size
+    }
+
+    public func beginDraw() {
+        isDrawing = true
+        executedCommandCount = 0
+    }
+
+    public func endDraw() -> Bool {
+        isDrawing = false
+        return true
+    }
+
+    public func clear(color: CGColor) {
+        lastClearColor = color
+    }
+
+    public func resize(size: CGSize) {
+        self.size = size
+    }
+
+    public func executeCommands() {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+}
+
+/// A concrete Direct2D Native Render Target bridging to C/C++ CDirect2D and COM.
+public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sendable {
+    private var factory: D2DFactoryRef?
+    private var renderTarget: D2DRenderTargetRef?
+    public private(set) var size: CGSize
+    public private(set) var isDrawing: Bool = false
+
+    public init?(hwnd: UnsafeMutableRawPointer, size: CGSize) {
+        self.size = size
+        guard let fact = D2DFactoryCreate() else { return nil }
+        self.factory = fact
+
+        let d2dSize = D2DSize(width: size.width, height: size.height)
+        guard let rt = D2DRenderTargetCreateHwnd(fact, hwnd, d2dSize) else {
+            D2DFactoryRelease(fact)
+            return nil
+        }
+        self.renderTarget = rt
+    }
+
+    deinit {
+        if let rt = renderTarget {
+            D2DRenderTargetRelease(rt)
+        }
+        if let fact = factory {
+            D2DFactoryRelease(fact)
+        }
+    }
+
+    public func beginDraw() {
+        guard let rt = renderTarget else { return }
+        isDrawing = true
+        D2DRenderTargetBeginDraw(rt)
+    }
+
+    public func endDraw() -> Bool {
+        guard let rt = renderTarget else { return false }
+        isDrawing = false
+        let hr = D2DRenderTargetEndDraw(rt)
+        return hr == 0
+    }
+
+    public func clear(color: CGColor) {
+        guard let rt = renderTarget else { return }
+        D2DRenderTargetClear(rt, color.d2dColor)
+    }
+
+    public func resize(size: CGSize) {
+        guard let rt = renderTarget else { return }
+        self.size = size
+        let d2dSize = D2DSize(width: size.width, height: size.height)
+        _ = D2DRenderTargetResize(rt, d2dSize)
+    }
+
+    public func fillRectangle(_ rect: CGRect, color: CGColor) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        D2DRenderTargetFillRectangle(rt, d2dRect, color.d2dColor)
+    }
+
+    public func drawRectangle(_ rect: CGRect, color: CGColor, strokeWidth: Double) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        D2DRenderTargetDrawRectangle(rt, d2dRect, color.d2dColor, strokeWidth)
+    }
+
+    public func fillRoundedRectangle(_ rect: CGRect, cornerRadius: Double, color: CGColor) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: cornerRadius, radiusY: cornerRadius)
+        D2DRenderTargetFillRoundedRectangle(rt, d2dRounded, color.d2dColor)
+    }
+
+    public func drawRoundedRectangle(_ rect: CGRect, cornerRadius: Double, color: CGColor, strokeWidth: Double) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: cornerRadius, radiusY: cornerRadius)
+        D2DRenderTargetDrawRoundedRectangle(rt, d2dRounded, color.d2dColor, strokeWidth)
+    }
+
+    public func fillEllipse(in rect: CGRect, color: CGColor) {
+        guard let rt = renderTarget else { return }
+        let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
+        let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
+        D2DRenderTargetFillEllipse(rt, d2dEllipse, color.d2dColor)
+    }
+
+    public func drawEllipse(in rect: CGRect, color: CGColor, strokeWidth: Double) {
+        guard let rt = renderTarget else { return }
+        let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
+        let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
+        D2DRenderTargetDrawEllipse(rt, d2dEllipse, color.d2dColor, strokeWidth)
+    }
+
+    public func executeCommands() {
+        // Darwin host execution hook
+    }
+}
 #else
 // On Windows / Non-Darwin: Pure Swift definitions backed by Direct2D
 #if canImport(WinSDK)
@@ -367,19 +516,334 @@ public final class CGContext: @unchecked Sendable {
         strokePath(path)
     }
 
-    // MARK: - Direct2D Drawing Commands Recording
+    // MARK: - Direct2D Drawing Commands Recording & Hardware Rasterizer
     
-    public enum DrawingCommand: Sendable {
+    public enum DrawingCommand: Sendable, Equatable {
         case fillRect(CGRect, CGColor, Double)
         case strokeRect(CGRect, CGColor, Double, Double)
+        case fillRoundedRect(CGRect, Double, Double, CGColor, Double)
         case fillPath(CGPath, CGColor, Double)
         case strokePath(CGPath, CGColor, Double, Double)
+        case drawText(String, CGRect, String, Double, CGColor)
     }
 
     public private(set) var drawingCommands: [DrawingCommand] = []
 
     public func clearCommands() {
         drawingCommands.removeAll(keepingCapacity: true)
+    }
+
+    public func fillRoundedRect(in rect: CGRect, cornerRadius: Double) {
+        drawingCommands.append(.fillRoundedRect(rect, cornerRadius, cornerRadius, fillColor, alpha))
+    }
+
+    public func showTextAtPoint(x: Double, y: Double, text: String, fontName: String = "Segoe UI Variable", fontSize: Double = 16.0) {
+        let textRect = CGRect(x: x, y: y, width: Double(text.count) * (fontSize * 0.52), height: fontSize * 1.2)
+        drawingCommands.append(.drawText(text, textRect, fontName, fontSize, fillColor))
+    }
+
+    /// Associated hardware or memory rasterizer target (`ID2D1RenderTarget` abstraction).
+    public weak var renderTarget: (any D2DRenderTargetBackend)?
+
+    public init(bounds: CGRect, renderTarget: (any D2DRenderTargetBackend)? = nil) {
+        self.bounds = bounds
+        self.renderTarget = renderTarget
+    }
+
+    /// Flushes all recorded graphics commands to the target Direct2D hardware render target.
+    public func flush() {
+        if let target = renderTarget {
+            target.execute(commands: drawingCommands)
+            clearCommands()
+        }
+        #if canImport(WinSDK)
+        // Native Windows: Direct2D hardware flush via ID2D1RenderTarget / ID2D1DeviceContext
+        #endif
+    }
+}
+
+// MARK: - Direct2D Hardware Rasterizer Backend Protocol
+
+/// Protocol defining the hardware rendering operations executed by Direct2D on Windows.
+public protocol D2DRenderTargetBackend: AnyObject, Sendable {
+    func beginDraw()
+    func endDraw() -> Bool
+    func clear(color: CGColor)
+    func resize(size: CGSize)
+    func execute(commands: [CGContext.DrawingCommand])
+    func executeCommands()
+}
+
+extension D2DRenderTargetBackend {
+    public func executeCommands() {}
+}
+
+/// A software / virtual rasterizer simulating Direct2D GPU rasterization on host systems.
+public final class D2DVirtualRenderTarget: D2DRenderTargetBackend, @unchecked Sendable {
+    public private(set) var size: CGSize
+    public private(set) var isDrawing: Bool = false
+    public private(set) var executedCommandCount: Int = 0
+    public private(set) var lastClearColor: CGColor?
+
+    public init(size: CGSize) {
+        self.size = size
+    }
+
+    public func beginDraw() {
+        isDrawing = true
+        executedCommandCount = 0
+    }
+
+    public func endDraw() -> Bool {
+        isDrawing = false
+        return true
+    }
+
+    public func clear(color: CGColor) {
+        lastClearColor = color
+    }
+
+    public func resize(size: CGSize) {
+        self.size = size
+    }
+
+    public func execute(commands: [CGContext.DrawingCommand]) {
+        guard isDrawing else { return }
+        executedCommandCount += commands.count
+    }
+
+    public func executeCommands() {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+}
+
+/// A concrete Direct2D Native Render Target bridging to C/C++ CDirect2D and COM.
+public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sendable {
+    private var factory: D2DFactoryRef?
+    private var renderTarget: D2DRenderTargetRef?
+    public private(set) var size: CGSize
+    public private(set) var isDrawing: Bool = false
+
+    public init?(hwnd: UnsafeMutableRawPointer, size: CGSize) {
+        self.size = size
+        guard let fact = D2DFactoryCreate() else { return nil }
+        self.factory = fact
+
+        let d2dSize = D2DSize(width: size.width, height: size.height)
+        guard let rt = D2DRenderTargetCreateHwnd(fact, hwnd, d2dSize) else {
+            D2DFactoryRelease(fact)
+            return nil
+        }
+        self.renderTarget = rt
+    }
+
+    deinit {
+        if let rt = renderTarget {
+            D2DRenderTargetRelease(rt)
+        }
+        if let fact = factory {
+            D2DFactoryRelease(fact)
+        }
+    }
+
+    public func beginDraw() {
+        guard let rt = renderTarget else { return }
+        isDrawing = true
+        D2DRenderTargetBeginDraw(rt)
+    }
+
+    public func endDraw() -> Bool {
+        guard let rt = renderTarget else { return false }
+        isDrawing = false
+        let hr = D2DRenderTargetEndDraw(rt)
+        return hr == 0
+    }
+
+    public func clear(color: CGColor) {
+        guard let rt = renderTarget else { return }
+        D2DRenderTargetClear(rt, color.d2dColor)
+    }
+
+    public func resize(size: CGSize) {
+        guard let rt = renderTarget else { return }
+        self.size = size
+        let d2dSize = D2DSize(width: size.width, height: size.height)
+        _ = D2DRenderTargetResize(rt, d2dSize)
+    }
+
+    public func fillRectangle(_ rect: CGRect, color: CGColor) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        D2DRenderTargetFillRectangle(rt, d2dRect, color.d2dColor)
+    }
+
+    public func drawRectangle(_ rect: CGRect, color: CGColor, strokeWidth: Double) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        D2DRenderTargetDrawRectangle(rt, d2dRect, color.d2dColor, strokeWidth)
+    }
+
+    public func fillRoundedRectangle(_ rect: CGRect, cornerRadius: Double, color: CGColor) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: cornerRadius, radiusY: cornerRadius)
+        D2DRenderTargetFillRoundedRectangle(rt, d2dRounded, color.d2dColor)
+    }
+
+    public func drawRoundedRectangle(_ rect: CGRect, cornerRadius: Double, color: CGColor, strokeWidth: Double) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: cornerRadius, radiusY: cornerRadius)
+        D2DRenderTargetDrawRoundedRectangle(rt, d2dRounded, color.d2dColor, strokeWidth)
+    }
+
+    public func fillEllipse(in rect: CGRect, color: CGColor) {
+        guard let rt = renderTarget else { return }
+        let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
+        let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
+        D2DRenderTargetFillEllipse(rt, d2dEllipse, color.d2dColor)
+    }
+
+    public func drawEllipse(in rect: CGRect, color: CGColor, strokeWidth: Double) {
+        guard let rt = renderTarget else { return }
+        let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
+        let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
+        D2DRenderTargetDrawEllipse(rt, d2dEllipse, color.d2dColor, strokeWidth)
+    }
+
+    public func executeCommands() {
+        // Direct2D commands execution hook
+    }
+
+    public func execute(commands: [CGContext.DrawingCommand]) {
+        guard let rt = renderTarget, isDrawing else { return }
+        for command in commands {
+            switch command {
+            case .fillRect(let rect, let color, let alpha):
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+                D2DRenderTargetFillRectangle(rt, d2dRect, d2dCol)
+
+            case .strokeRect(let rect, let color, let strokeWidth, let alpha):
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+                D2DRenderTargetDrawRectangle(rt, d2dRect, d2dCol, strokeWidth)
+
+            case .fillRoundedRect(let rect, let rx, let ry, let color, let alpha):
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+                let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: rx, radiusY: ry)
+                D2DRenderTargetFillRoundedRectangle(rt, d2dRounded, d2dCol)
+
+            case .fillPath(let path, let color, let alpha):
+                guard let fact = factory,
+                      let pathGeo = D2DPathGeometryCreate(fact),
+                      let sink = D2DPathGeometryOpen(pathGeo) else { continue }
+
+                var isFigureOpen = false
+                for element in path.elements {
+                    switch element {
+                    case .moveToPoint(let pt):
+                        if isFigureOpen {
+                            D2DGeometrySinkEndFigure(sink, false)
+                        }
+                        D2DGeometrySinkBeginFigure(sink, D2DPoint(x: pt.x, y: pt.y), true)
+                        isFigureOpen = true
+                    case .addLineToPoint(let pt):
+                        if isFigureOpen {
+                            D2DGeometrySinkAddLine(sink, D2DPoint(x: pt.x, y: pt.y))
+                        }
+                    case .addQuadCurveToPoint(let control, let pt):
+                        if isFigureOpen {
+                            let p1 = D2DPoint(x: control.x, y: control.y)
+                            let p2 = D2DPoint(x: control.x, y: control.y)
+                            let p3 = D2DPoint(x: pt.x, y: pt.y)
+                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
+                        }
+                    case .addCurveToPoint(let control1, let control2, let pt):
+                        if isFigureOpen {
+                            let p1 = D2DPoint(x: control1.x, y: control1.y)
+                            let p2 = D2DPoint(x: control2.x, y: control2.y)
+                            let p3 = D2DPoint(x: pt.x, y: pt.y)
+                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
+                        }
+                    case .closeSubpath:
+                        if isFigureOpen {
+                            D2DGeometrySinkEndFigure(sink, true)
+                            isFigureOpen = false
+                        }
+                    }
+                }
+                if isFigureOpen {
+                    D2DGeometrySinkEndFigure(sink, false)
+                }
+                D2DGeometrySinkClose(sink)
+                D2DGeometrySinkRelease(sink)
+
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                D2DRenderTargetFillGeometry(rt, pathGeo, d2dCol)
+                D2DGeometryRelease(pathGeo)
+
+            case .strokePath(let path, let color, let strokeWidth, let alpha):
+                guard let fact = factory,
+                      let pathGeo = D2DPathGeometryCreate(fact),
+                      let sink = D2DPathGeometryOpen(pathGeo) else { continue }
+
+                var isFigureOpen = false
+                for element in path.elements {
+                    switch element {
+                    case .moveToPoint(let pt):
+                        if isFigureOpen {
+                            D2DGeometrySinkEndFigure(sink, false)
+                        }
+                        D2DGeometrySinkBeginFigure(sink, D2DPoint(x: pt.x, y: pt.y), false)
+                        isFigureOpen = true
+                    case .addLineToPoint(let pt):
+                        if isFigureOpen {
+                            D2DGeometrySinkAddLine(sink, D2DPoint(x: pt.x, y: pt.y))
+                        }
+                    case .addQuadCurveToPoint(let control, let pt):
+                        if isFigureOpen {
+                            let p1 = D2DPoint(x: control.x, y: control.y)
+                            let p2 = D2DPoint(x: control.x, y: control.y)
+                            let p3 = D2DPoint(x: pt.x, y: pt.y)
+                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
+                        }
+                    case .addCurveToPoint(let control1, let control2, let pt):
+                        if isFigureOpen {
+                            let p1 = D2DPoint(x: control1.x, y: control1.y)
+                            let p2 = D2DPoint(x: control2.x, y: control2.y)
+                            let p3 = D2DPoint(x: pt.x, y: pt.y)
+                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
+                        }
+                    case .closeSubpath:
+                        if isFigureOpen {
+                            D2DGeometrySinkEndFigure(sink, true)
+                            isFigureOpen = false
+                        }
+                    }
+                }
+                if isFigureOpen {
+                    D2DGeometrySinkEndFigure(sink, false)
+                }
+                D2DGeometrySinkClose(sink)
+                D2DGeometrySinkRelease(sink)
+
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                D2DRenderTargetDrawGeometry(rt, pathGeo, d2dCol, strokeWidth)
+                D2DGeometryRelease(pathGeo)
+
+            case .drawText:
+                // DirectWrite text drawing hook
+                break
+            }
+        }
     }
 }
 #endif

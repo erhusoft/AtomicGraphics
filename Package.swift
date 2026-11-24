@@ -6,11 +6,27 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "WinCoreGraphics", targets: ["WinCoreGraphics"]),
+        .library(name: "CDirect2D", targets: ["CDirect2D"]),
     ],
     targets: [
         .target(
+            name: "CDirect2D",
+            dependencies: [],
+            path: "Sources/CDirect2D",
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("include"),
+                .headerSearchPath("internal")
+            ],
+            linkerSettings: [
+                .linkedLibrary("d2d1", .when(platforms: [.windows])),
+                .linkedLibrary("dxguid", .when(platforms: [.windows])),
+                .linkedLibrary("ole32", .when(platforms: [.windows]))
+            ]
+        ),
+        .target(
             name: "WinCoreGraphics",
-            dependencies: []
+            dependencies: ["CDirect2D"]
         ),
         .testTarget(
             name: "WinCoreGraphicsTests",

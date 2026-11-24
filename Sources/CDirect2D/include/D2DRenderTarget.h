@@ -1,0 +1,56 @@
+#ifndef D2D_RENDER_TARGET_H
+#define D2D_RENDER_TARGET_H
+
+#include "D2DTypes.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// Creates an ID2D1HwndRenderTarget associated with a Win32 HWND.
+D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factory, void* hwnd, D2DSize size);
+
+/// Releases a Direct2D Render Target reference.
+void D2DRenderTargetRelease(D2DRenderTargetRef target);
+
+/// Begins drawing on the render target.
+void D2DRenderTargetBeginDraw(D2DRenderTargetRef target);
+
+/// Ends drawing on the render target. Returns 0 (S_OK) on success or HRESULT code.
+int32_t D2DRenderTargetEndDraw(D2DRenderTargetRef target);
+
+/// Resizes the HWND render target buffer when the window size changes.
+int32_t D2DRenderTargetResize(D2DRenderTargetRef target, D2DSize size);
+
+/// Clears the render target with the specified color.
+void D2DRenderTargetClear(D2DRenderTargetRef target, D2DColor color);
+
+/// Fills a rectangle with the specified color and opacity.
+void D2DRenderTargetFillRectangle(D2DRenderTargetRef target, D2DRect rect, D2DColor color);
+
+/// Draws a rectangle outline with the specified color, line width, and opacity.
+void D2DRenderTargetDrawRectangle(D2DRenderTargetRef target, D2DRect rect, D2DColor color, double strokeWidth);
+
+/// Fills a rounded rectangle with the specified corner radii, color, and opacity.
+void D2DRenderTargetFillRoundedRectangle(D2DRenderTargetRef target, D2DRoundedRect roundedRect, D2DColor color);
+
+/// Draws a rounded rectangle outline with the specified corner radii, color, stroke width, and opacity.
+void D2DRenderTargetDrawRoundedRectangle(D2DRenderTargetRef target, D2DRoundedRect roundedRect, D2DColor color, double strokeWidth);
+
+/// Fills an ellipse with the specified color.
+void D2DRenderTargetFillEllipse(D2DRenderTargetRef target, D2DEllipse ellipse, D2DColor color);
+
+/// Draws an ellipse outline with the specified color and stroke width.
+void D2DRenderTargetDrawEllipse(D2DRenderTargetRef target, D2DEllipse ellipse, D2DColor color, double strokeWidth);
+
+/// Fills a Direct2D path geometry.
+void D2DRenderTargetFillGeometry(D2DRenderTargetRef target, D2DGeometryRef geometry, D2DColor color);
+
+/// Draws a Direct2D path geometry outline.
+void D2DRenderTargetDrawGeometry(D2DRenderTargetRef target, D2DGeometryRef geometry, D2DColor color, double strokeWidth);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* D2D_RENDER_TARGET_H */

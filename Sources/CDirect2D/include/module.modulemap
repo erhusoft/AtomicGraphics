@@ -1,0 +1,4 @@
+module CDirect2D [system] {
+    header "CDirect2D.h"
+    export *
+}
