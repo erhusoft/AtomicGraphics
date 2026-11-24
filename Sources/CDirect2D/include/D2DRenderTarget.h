@@ -60,6 +60,22 @@ void D2DRenderTargetDrawText(
     D2DColor color
 );
 
+/// Pushes an axis-aligned clipping rectangle onto the render target.
+void D2DRenderTargetPushAxisAlignedClip(D2DRenderTargetRef target, D2DRect clipRect);
+
+/// Pops the top-most clipping rectangle off the render target.
+void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target);
+
+/// Fills a rectangle with a linear gradient from startPoint to endPoint between startColor and endColor.
+void D2DRenderTargetFillLinearGradient(
+    D2DRenderTargetRef target,
+    D2DRect rect,
+    D2DPoint startPoint,
+    D2DPoint endPoint,
+    D2DColor startColor,
+    D2DColor endColor
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -198,6 +198,64 @@ void D2DRenderTargetDrawText(
     textFormat->Release();
 }
 
+void D2DRenderTargetPushAxisAlignedClip(D2DRenderTargetRef target, D2DRect clipRect) {
+    if (!target) return;
+    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    rt->PushAxisAlignedClip(ToD2D1Rect(clipRect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+}
+
+void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target) {
+    if (!target) return;
+    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    rt->PopAxisAlignedClip();
+}
+
+void D2DRenderTargetFillLinearGradient(
+    D2DRenderTargetRef target,
+    D2DRect rect,
+    D2DPoint startPoint,
+    D2DPoint endPoint,
+    D2DColor startColor,
+    D2DColor endColor
+) {
+    if (!target) return;
+    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+
+    D2D1_GRADIENT_STOP gradientStops[2];
+    gradientStops[0].color = ToD2D1Color(startColor);
+    gradientStops[0].position = 0.0f;
+    gradientStops[1].color = ToD2D1Color(endColor);
+    gradientStops[1].position = 1.0f;
+
+    ID2D1GradientStopCollection* pGradientStops = NULL;
+    HRESULT hr = rt->CreateGradientStopCollection(
+        gradientStops,
+        2,
+        D2D1_GAMMA_2_2,
+        D2D1_EXTEND_MODE_CLAMP,
+        &pGradientStops
+    );
+
+    if (SUCCEEDED(hr) && pGradientStops) {
+        ID2D1LinearGradientBrush* pLinearGradientBrush = NULL;
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES properties;
+        properties.startPoint = ToD2D1Point(startPoint);
+        properties.endPoint = ToD2D1Point(endPoint);
+
+        hr = rt->CreateLinearGradientBrush(
+            properties,
+            pGradientStops,
+            &pLinearGradientBrush
+        );
+
+        if (SUCCEEDED(hr) && pLinearGradientBrush) {
+            rt->FillRectangle(ToD2D1Rect(rect), pLinearGradientBrush);
+            pLinearGradientBrush->Release();
+        }
+        pGradientStops->Release();
+    }
+}
+
 #else
 
 D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factory, void* hwnd, D2DSize size) {
@@ -298,6 +356,31 @@ void D2DRenderTargetDrawText(
     float fontSize,
     D2DRect layoutRect,
     D2DColor color
+) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void D2DRenderTargetPushAxisAlignedClip(D2DRenderTargetRef target, D2DRect clipRect) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void D2DRenderTargetFillLinearGradient(
+    D2DRenderTargetRef target,
+    D2DRect rect,
+    D2DPoint startPoint,
+    D2DPoint endPoint,
+    D2DColor startColor,
+    D2DColor endColor
 ) {
     if (target) {
         ((StubD2DRenderTarget*)target)->commandCount++;

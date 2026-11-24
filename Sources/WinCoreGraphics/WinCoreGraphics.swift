@@ -23,6 +23,15 @@ public protocol D2DRenderTargetBackend: AnyObject, Sendable {
     func clear(color: CGColor)
     func resize(size: CGSize)
     func executeCommands()
+    func pushClip(rect: CGRect)
+    func popClip()
+    func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor)
+}
+
+extension D2DRenderTargetBackend {
+    public func pushClip(rect: CGRect) {}
+    public func popClip() {}
+    public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {}
 }
 
 /// A software / virtual rasterizer simulating Direct2D GPU rasterization on host systems.
@@ -55,6 +64,21 @@ public final class D2DVirtualRenderTarget: D2DRenderTargetBackend, @unchecked Se
     }
 
     public func executeCommands() {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+
+    public func pushClip(rect: CGRect) {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+
+    public func popClip() {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+
+    public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {
         guard isDrawing else { return }
         executedCommandCount += 1
     }
@@ -152,6 +176,25 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
         let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
         D2DRenderTargetDrawEllipse(rt, d2dEllipse, color.d2dColor, strokeWidth)
+    }
+
+    public func pushClip(rect: CGRect) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        D2DRenderTargetPushAxisAlignedClip(rt, d2dRect)
+    }
+
+    public func popClip() {
+        guard let rt = renderTarget else { return }
+        D2DRenderTargetPopAxisAlignedClip(rt)
+    }
+
+    public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        let sPt = D2DPoint(x: startPoint.x, y: startPoint.y)
+        let ePt = D2DPoint(x: endPoint.x, y: endPoint.y)
+        D2DRenderTargetFillLinearGradient(rt, d2dRect, sPt, ePt, startColor.d2dColor, endColor.d2dColor)
     }
 
     public func executeCommands() {
@@ -625,6 +668,21 @@ public final class D2DVirtualRenderTarget: D2DRenderTargetBackend, @unchecked Se
         guard isDrawing else { return }
         executedCommandCount += 1
     }
+
+    public func pushClip(rect: CGRect) {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+
+    public func popClip() {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+
+    public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
 }
 
 /// A concrete Direct2D Native Render Target bridging to C/C++ CDirect2D and COM.
@@ -719,6 +777,25 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
         let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
         D2DRenderTargetDrawEllipse(rt, d2dEllipse, color.d2dColor, strokeWidth)
+    }
+
+    public func pushClip(rect: CGRect) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        D2DRenderTargetPushAxisAlignedClip(rt, d2dRect)
+    }
+
+    public func popClip() {
+        guard let rt = renderTarget else { return }
+        D2DRenderTargetPopAxisAlignedClip(rt)
+    }
+
+    public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {
+        guard let rt = renderTarget else { return }
+        let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        let sPt = D2DPoint(x: startPoint.x, y: startPoint.y)
+        let ePt = D2DPoint(x: endPoint.x, y: endPoint.y)
+        D2DRenderTargetFillLinearGradient(rt, d2dRect, sPt, ePt, startColor.d2dColor, endColor.d2dColor)
     }
 
     public func executeCommands() {
