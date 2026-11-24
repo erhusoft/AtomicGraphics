@@ -1,0 +1,112 @@
+client:
+  name: basic
+  file-system: device-agnostic
+tools: {}
+targets:
+  "CoreGraphics-arm64-apple-macosx15.0-debug.module": ["<CoreGraphics-arm64-apple-macosx15.0-debug.module>"]
+  "CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.module": ["<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.module>"]
+  "CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.test": ["<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.test>"]
+  "CoreGraphicsTests-arm64-apple-macosx15.0-debug.module": ["<CoreGraphicsTests-arm64-apple-macosx15.0-debug.module>"]
+  "PackageStructure": ["<PackageStructure>"]
+  "main": ["<CoreGraphics-arm64-apple-macosx15.0-debug.module>"]
+  "test": ["<CoreGraphics-arm64-apple-macosx15.0-debug.module>","<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.test>","<CoreGraphicsTests-arm64-apple-macosx15.0-debug.module>"]
+default: "main"
+nodes:
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/Sources/CoreGraphics/":
+    is-directory-structure: true
+    content-exclusion-patterns: [".git",".build"]
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/Tests/CoreGraphicsTests/":
+    is-directory-structure: true
+    content-exclusion-patterns: [".git",".build"]
+commands:
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/erhusoft/Frameworks Swift/CoreGraphics/Sources/CoreGraphics/CoreGraphics.swift"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/sources"]
+    description: "Write auxiliary file /Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/sources"
+
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.derived/runner.swift"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/sources"]
+    description: "Write auxiliary file /Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/sources"
+
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.derived/runner.swift":
+    tool: test-entry-point-tool
+    inputs: []
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.derived/runner.swift"]
+
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.product/Objects.LinkFileList":
+    tool: write-auxiliary-file
+    inputs: ["<link-file-list>","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/CoreGraphics.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/runner.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/CoreGraphicsTests.swift.o"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.product/Objects.LinkFileList"]
+    description: "Write auxiliary file /Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.product/Objects.LinkFileList"
+
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/erhusoft/Frameworks Swift/CoreGraphics/Tests/CoreGraphicsTests/CoreGraphicsTests.swift"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/sources"]
+    description: "Write auxiliary file /Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/sources"
+
+  "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt":
+    tool: write-auxiliary-file
+    inputs: ["<swift-get-version>","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt"]
+    always-out-of-date: "true"
+    description: "Write auxiliary file /Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt"
+
+  "<CoreGraphics-arm64-apple-macosx15.0-debug.module>":
+    tool: phony
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/CoreGraphics.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphics.swiftmodule"]
+    outputs: ["<CoreGraphics-arm64-apple-macosx15.0-debug.module>"]
+
+  "<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.module>":
+    tool: phony
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/runner.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsPackageTests.swiftmodule"]
+    outputs: ["<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.module>"]
+
+  "<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.test>":
+    tool: phony
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.xctest/Contents/MacOS/CoreGraphicsPackageTests"]
+    outputs: ["<CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.test>"]
+
+  "<CoreGraphicsTests-arm64-apple-macosx15.0-debug.module>":
+    tool: phony
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/CoreGraphicsTests.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsTests.swiftmodule"]
+    outputs: ["<CoreGraphicsTests-arm64-apple-macosx15.0-debug.module>"]
+
+  "C.CoreGraphics-arm64-apple-macosx15.0-debug.module":
+    tool: shell
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/Sources/CoreGraphics/CoreGraphics.swift","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/sources"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/CoreGraphics.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphics.swiftmodule"]
+    description: "Compiling Swift Module 'CoreGraphics' (1 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","CoreGraphics","-emit-dependencies","-emit-module","-emit-module-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphics.swiftmodule","-output-file-map","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/output-file-map.json","-parse-as-library","-incremental","-c","@/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/sources","-I","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules","-target","arm64-apple-macosx13.0","-incremental","-enable-batch-mode","-serialize-diagnostics","-index-store-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/index/store","-Onone","-enable-testing","-j8","-DSWIFT_PACKAGE","-DDEBUG","-DSWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE","-module-cache-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/ModuleCache","-parseable-output","-parse-as-library","-emit-objc-header","-emit-objc-header-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/include/CoreGraphics-Swift.h","-swift-version","6","-plugin-path","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","coregraphics"]
+
+  "C.CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.module":
+    tool: shell
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.derived/runner.swift","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsTests.swiftmodule","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/sources"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/runner.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsPackageTests.swiftmodule"]
+    description: "Compiling Swift Module 'CoreGraphicsPackageTests' (1 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","CoreGraphicsPackageTests","-emit-dependencies","-emit-module","-emit-module-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsPackageTests.swiftmodule","-output-file-map","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/output-file-map.json","-parse-as-library","-incremental","-c","@/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/sources","-I","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules","-target","arm64-apple-macosx13.0","-incremental","-enable-batch-mode","-serialize-diagnostics","-index-store-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/index/store","-Onone","-enable-testing","-Xfrontend","-enable-cross-import-overlays","-j8","-DSWIFT_PACKAGE","-DDEBUG","-DSWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE","-module-cache-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/ModuleCache","-parseable-output","-parse-as-library","-emit-objc-header","-emit-objc-header-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/include/CoreGraphicsPackageTests-Swift.h","-plugin-path","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","coregraphics"]
+
+  "C.CoreGraphicsPackageTests-arm64-apple-macosx15.0-debug.test":
+    tool: shell
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphics.build/CoreGraphics.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/runner.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/CoreGraphicsTests.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.product/Objects.LinkFileList"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.xctest/Contents/MacOS/CoreGraphicsPackageTests"]
+    description: "Linking ./.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.xctest/Contents/MacOS/CoreGraphicsPackageTests"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-L","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug","-o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.xctest/Contents/MacOS/CoreGraphicsPackageTests","-module-name","CoreGraphicsPackageTests","-Xlinker","-no_warn_duplicate_libraries","-Xlinker","-bundle","-Xlinker","-rpath","-Xlinker","@loader_path/../../../","@/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.product/Objects.LinkFileList","-Xlinker","-rpath","-Xlinker","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-6.2/macosx","-target","arm64-apple-macosx14.0","-Xlinker","-add_ast_path","-Xlinker","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphics.swiftmodule","-Xlinker","-add_ast_path","-Xlinker","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsPackageTests.swiftmodule","-Xlinker","-add_ast_path","-Xlinker","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsTests.swiftmodule","-plugin-path","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g"]
+
+  "C.CoreGraphicsTests-arm64-apple-macosx15.0-debug.module":
+    tool: shell
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/Tests/CoreGraphicsTests/CoreGraphicsTests.swift","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphics.swiftmodule","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/sources"]
+    outputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/CoreGraphicsTests.swift.o","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsTests.swiftmodule"]
+    description: "Compiling Swift Module 'CoreGraphicsTests' (1 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","CoreGraphicsTests","-emit-dependencies","-emit-module","-emit-module-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules/CoreGraphicsTests.swiftmodule","-output-file-map","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/output-file-map.json","-parse-as-library","-incremental","-c","@/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsTests.build/sources","-I","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/Modules","-target","arm64-apple-macosx14.0","-incremental","-enable-batch-mode","-serialize-diagnostics","-index-store-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/index/store","-Onone","-enable-testing","-Xfrontend","-enable-cross-import-overlays","-j8","-DSWIFT_PACKAGE","-DDEBUG","-DSWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE","-module-cache-path","/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/ModuleCache","-parseable-output","-parse-as-library","-swift-version","6","-plugin-path","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","coregraphics"]
+
+  "PackageStructure":
+    tool: package-structure-tool
+    inputs: ["/Users/erhusoft/Frameworks Swift/CoreGraphics/Sources/CoreGraphics/","/Users/erhusoft/Frameworks Swift/CoreGraphics/Tests/CoreGraphicsTests/","/Users/erhusoft/Frameworks Swift/CoreGraphics/Package.swift","/Users/erhusoft/Frameworks Swift/CoreGraphics/Package.resolved"]
+    outputs: ["<PackageStructure>"]
+    description: "Planning build"
+    allow-missing-inputs: true
+

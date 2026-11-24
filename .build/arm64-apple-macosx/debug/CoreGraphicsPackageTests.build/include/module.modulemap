@@ -1,0 +1,3 @@
+module CoreGraphicsPackageTests {
+    header "/Users/erhusoft/Frameworks Swift/CoreGraphics/.build/arm64-apple-macosx/debug/CoreGraphicsPackageTests.build/include/CoreGraphicsPackageTests-Swift.h"
+}
