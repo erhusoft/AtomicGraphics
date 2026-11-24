@@ -342,19 +342,19 @@ public final class CGContext: @unchecked Sendable {
     }
 
     public func fill(_ rect: CGRect) {
-        // In Direct2D: ID2D1RenderTarget::FillRectangle with current solid color brush
+        drawingCommands.append(.fillRect(rect, fillColor, alpha))
     }
 
     public func stroke(_ rect: CGRect) {
-        // In Direct2D: ID2D1RenderTarget::DrawRectangle with stroke brush and stroke width
+        drawingCommands.append(.strokeRect(rect, strokeColor, lineWidth, alpha))
     }
 
     public func fillPath(_ path: CGPath) {
-        // In Direct2D: ID2D1RenderTarget::FillGeometry
+        drawingCommands.append(.fillPath(path, fillColor, alpha))
     }
 
     public func strokePath(_ path: CGPath) {
-        // In Direct2D: ID2D1RenderTarget::DrawGeometry
+        drawingCommands.append(.strokePath(path, strokeColor, lineWidth, alpha))
     }
 
     public func fillEllipse(in rect: CGRect) {
@@ -365,6 +365,21 @@ public final class CGContext: @unchecked Sendable {
     public func strokeEllipse(in rect: CGRect) {
         let path = CGPath(ellipseIn: rect)
         strokePath(path)
+    }
+
+    // MARK: - Direct2D Drawing Commands Recording
+    
+    public enum DrawingCommand: Sendable {
+        case fillRect(CGRect, CGColor, Double)
+        case strokeRect(CGRect, CGColor, Double, Double)
+        case fillPath(CGPath, CGColor, Double)
+        case strokePath(CGPath, CGColor, Double, Double)
+    }
+
+    public private(set) var drawingCommands: [DrawingCommand] = []
+
+    public func clearCommands() {
+        drawingCommands.removeAll(keepingCapacity: true)
     }
 }
 #endif
