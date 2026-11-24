@@ -848,9 +848,22 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 D2DRenderTargetDrawGeometry(rt, pathGeo, d2dCol, strokeWidth)
                 D2DGeometryRelease(pathGeo)
 
-            case .drawText:
-                // DirectWrite text drawing hook
-                break
+            case .drawText(let text, let rect, let fontName, let fontSize, let color):
+                let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+                let d2dColor = color.d2dColor
+                text.withCString(encodedAs: UTF16.self) { textPtr in
+                    fontName.withCString(encodedAs: UTF16.self) { fontPtr in
+                        D2DRenderTargetDrawText(
+                            rt,
+                            textPtr,
+                            UInt32(text.utf16.count),
+                            fontPtr,
+                            Float(fontSize),
+                            d2dRect,
+                            d2dColor
+                        )
+                    }
+                }
             }
         }
     }

@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <d2d1helper.h>
+#include <dwrite.h>
 
 #ifdef __cplusplus
 static inline D2D1_COLOR_F ToD2D1Color(D2DColor c) {

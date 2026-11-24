@@ -146,6 +146,58 @@ void D2DRenderTargetDrawGeometry(D2DRenderTargetRef target, D2DGeometryRef geome
     }
 }
 
+void D2DRenderTargetDrawText(
+    D2DRenderTargetRef target,
+    const wchar_t* text,
+    uint32_t textLength,
+    const wchar_t* fontName,
+    float fontSize,
+    D2DRect layoutRect,
+    D2DColor color
+) {
+    if (!target || !text || textLength == 0) return;
+    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+
+    static IDWriteFactory* dwriteFactory = NULL;
+    if (!dwriteFactory) {
+        HRESULT hrFact = DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED,
+            __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(&dwriteFactory)
+        );
+        if (FAILED(hrFact) || !dwriteFactory) return;
+    }
+
+    const wchar_t* effectiveFont = (fontName && fontName[0] != L'\0') ? fontName : L"Segoe UI Variable";
+    IDWriteTextFormat* textFormat = NULL;
+    HRESULT hrFmt = dwriteFactory->CreateTextFormat(
+        effectiveFont,
+        NULL,
+        DWRITE_FONT_WEIGHT_REGULAR,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        fontSize,
+        L"en-us",
+        &textFormat
+    );
+    if (FAILED(hrFmt) || !textFormat) return;
+
+    ID2D1SolidColorBrush* brush = NULL;
+    HRESULT hrBrush = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
+    if (SUCCEEDED(hrBrush) && brush) {
+        D2D1_RECT_F d2dRect = ToD2D1Rect(layoutRect);
+        rt->DrawText(
+            text,
+            textLength,
+            textFormat,
+            &d2dRect,
+            brush
+        );
+        brush->Release();
+    }
+    textFormat->Release();
+}
+
 #else
 
 D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factory, void* hwnd, D2DSize size) {
@@ -233,6 +285,20 @@ void D2DRenderTargetFillGeometry(D2DRenderTargetRef target, D2DGeometryRef geome
 }
 
 void D2DRenderTargetDrawGeometry(D2DRenderTargetRef target, D2DGeometryRef geometry, D2DColor color, double strokeWidth) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void D2DRenderTargetDrawText(
+    D2DRenderTargetRef target,
+    const wchar_t* text,
+    uint32_t textLength,
+    const wchar_t* fontName,
+    float fontSize,
+    D2DRect layoutRect,
+    D2DColor color
+) {
     if (target) {
         ((StubD2DRenderTarget*)target)->commandCount++;
     }

@@ -49,6 +49,17 @@ void D2DRenderTargetFillGeometry(D2DRenderTargetRef target, D2DGeometryRef geome
 /// Draws a Direct2D path geometry outline.
 void D2DRenderTargetDrawGeometry(D2DRenderTargetRef target, D2DGeometryRef geometry, D2DColor color, double strokeWidth);
 
+/// Draws text using DirectWrite and Direct2D.
+void D2DRenderTargetDrawText(
+    D2DRenderTargetRef target,
+    const wchar_t* text,
+    uint32_t textLength,
+    const wchar_t* fontName,
+    float fontSize,
+    D2DRect layoutRect,
+    D2DColor color
+);
+
 #ifdef __cplusplus
 }
 #endif
