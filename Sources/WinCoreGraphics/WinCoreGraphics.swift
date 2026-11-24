@@ -311,6 +311,10 @@ public struct CGColor: Equatable, Hashable, Sendable {
     public static let black = CGColor(red: 0, green: 0, blue: 0)
     public static let white = CGColor(red: 1, green: 1, blue: 1)
     public static let clear = CGColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+    public var d2dColor: D2DColor {
+        D2DColor(r: self.red, g: self.green, b: self.blue, a: self.alpha)
+    }
 }
 
 public enum CGLineCap: Int32, Sendable {
