@@ -516,13 +516,11 @@ public final class CGContext: @unchecked Sendable {
     }
 
     public func fillEllipse(in rect: CGRect) {
-        let path = CGPath(ellipseIn: rect)
-        fillPath(path)
+        drawingCommands.append(.fillEllipse(rect, fillColor, alpha))
     }
 
     public func strokeEllipse(in rect: CGRect) {
-        let path = CGPath(ellipseIn: rect)
-        strokePath(path)
+        drawingCommands.append(.strokeEllipse(rect, strokeColor, lineWidth, alpha))
     }
 
     // MARK: - Direct2D Drawing Commands Recording & Hardware Rasterizer
@@ -531,6 +529,8 @@ public final class CGContext: @unchecked Sendable {
         case fillRect(CGRect, CGColor, Double)
         case strokeRect(CGRect, CGColor, Double, Double)
         case fillRoundedRect(CGRect, Double, Double, CGColor, Double)
+        case fillEllipse(CGRect, CGColor, Double)
+        case strokeEllipse(CGRect, CGColor, Double, Double)
         case fillPath(CGPath, CGColor, Double)
         case strokePath(CGPath, CGColor, Double, Double)
         case drawText(String, CGRect, String, Double, CGColor)
@@ -747,6 +747,20 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
                 let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: rx, radiusY: ry)
                 D2DRenderTargetFillRoundedRectangle(rt, d2dRounded, d2dCol)
+
+            case .fillEllipse(let rect, let color, let alpha):
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
+                let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
+                D2DRenderTargetFillEllipse(rt, d2dEllipse, d2dCol)
+
+            case .strokeEllipse(let rect, let color, let strokeWidth, let alpha):
+                var d2dCol = color.d2dColor
+                if alpha < 1.0 { d2dCol.a *= alpha }
+                let center = D2DPoint(x: rect.origin.x + rect.size.width / 2.0, y: rect.origin.y + rect.size.height / 2.0)
+                let d2dEllipse = D2DEllipse(point: center, radiusX: rect.size.width / 2.0, radiusY: rect.size.height / 2.0)
+                D2DRenderTargetDrawEllipse(rt, d2dEllipse, d2dCol, strokeWidth)
 
             case .fillPath(let path, let color, let alpha):
                 guard let fact = factory,
