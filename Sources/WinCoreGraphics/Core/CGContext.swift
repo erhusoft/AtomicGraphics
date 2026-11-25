@@ -51,6 +51,16 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.fillRect(rect, fillColor, alpha))
     }
 
+    /// Limits following drawing to `rect` until `popClip`.
+    public func pushClip(in rect: CGRect) {
+        drawingCommands.append(.pushClip(rect))
+    }
+
+    /// Ends the clip started by the last `pushClip`.
+    public func popClip() {
+        drawingCommands.append(.popClip)
+    }
+
     /// Fills `rect` with a linear gradient; `start` and `end` are in the same coordinates as `rect`.
     public func fillLinearGradient(in rect: CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
         drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
@@ -85,6 +95,10 @@ public final class CGContext: @unchecked Sendable {
         case fillPath(CGPath, CGColor, Double)
         case strokePath(CGPath, CGColor, Double, Double)
         case drawText(String, CGRect, String, Double, CGColor)
+        /// Limits drawing to `rect` until the matching `popClip`. Nested clips intersect.
+        case pushClip(CGRect)
+        /// Restores the clip in effect before the last `pushClip`.
+        case popClip
         /// A linear gradient filling `rect`: `start` and `end` are in the same coordinates as `rect`.
         case fillLinearGradient(CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double)
     }
