@@ -51,6 +51,11 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.fillRect(rect, fillColor, alpha))
     }
 
+    /// Fills `rect` with a linear gradient; `start` and `end` are in the same coordinates as `rect`.
+    public func fillLinearGradient(in rect: CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
+        drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
+    }
+
     public func stroke(_ rect: CGRect) {
         drawingCommands.append(.strokeRect(rect, strokeColor, lineWidth, alpha))
     }
