@@ -20,6 +20,8 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     /// Clip states in effect before each push, restored by `popClip`.
     private var clipStack: [ClipState] = []
     private var clip = ClipState()
+    /// Each open blur layer: the pixels that were drawn before its `beginBlur`, and its radius.
+    private var blurStack: [(saved: [UInt32], radius: Double)] = []
 
     /// The overlap of two rectangles; empty when they do not overlap.
     private static func intersection(_ a: CGRect, _ b: CGRect) -> CGRect {
@@ -122,6 +124,14 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 clip.polygonClips.append(polygons.map { $0.map { sp($0) } })
             case .popClip:
                 clip = clipStack.popLast() ?? ClipState()
+            case .beginBlur(let radius):
+                blurStack.append((saved: pixels, radius: radius * s))
+                pixels = [UInt32](repeating: 0, count: width * height)
+            case .endBlur:
+                guard let frame = blurStack.popLast() else { break }
+                let layer = pixels
+                pixels = frame.saved
+                compositeBlurred(layer, radius: frame.radius)
             case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
                 fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
             case .fillEllipse(let rect, let color, let alpha):
@@ -188,6 +198,91 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let aI = UInt32(max(0, min(255, outA * 255.0)))
 
         pixels[y * width + x] = (aI << 24) | (rI << 16) | (gI << 8) | bI
+    }
+
+    /// Blurs a transparent-background layer and composites it over the current pixels (source over).
+    ///
+    /// The blur is three separable box passes, which approximates a Gaussian. The box half-width is the radius rounded
+    /// to a whole pixel (at least one). A zero radius composites the layer unchanged. Colours are blurred premultiplied
+    /// by their alpha, so transparent pixels do not darken the edges.
+    private func compositeBlurred(_ layer: [UInt32], radius: Double) {
+        let count = width * height
+        var premultipliedAlpha = [Double](repeating: 0, count: count)
+        var premultipliedRed = [Double](repeating: 0, count: count)
+        var premultipliedGreen = [Double](repeating: 0, count: count)
+        var premultipliedBlue = [Double](repeating: 0, count: count)
+        for index in 0..<count {
+            let pixel = layer[index]
+            let alpha = Double((pixel >> 24) & 0xFF) / 255.0
+            premultipliedAlpha[index] = alpha
+            premultipliedRed[index] = Double((pixel >> 16) & 0xFF) / 255.0 * alpha
+            premultipliedGreen[index] = Double((pixel >> 8) & 0xFF) / 255.0 * alpha
+            premultipliedBlue[index] = Double(pixel & 0xFF) / 255.0 * alpha
+        }
+
+        let half = radius > 0 ? max(1, Int(radius.rounded())) : 0
+        if half > 0 {
+            for channel in [0, 1, 2, 3] {
+                switch channel {
+                case 0: Self.boxBlur(&premultipliedAlpha, width: width, height: height, half: half)
+                case 1: Self.boxBlur(&premultipliedRed, width: width, height: height, half: half)
+                case 2: Self.boxBlur(&premultipliedGreen, width: width, height: height, half: half)
+                default: Self.boxBlur(&premultipliedBlue, width: width, height: height, half: half)
+                }
+            }
+        }
+
+        for index in 0..<count {
+            let alpha = min(1, max(0, premultipliedAlpha[index]))
+            guard alpha > 0.0005 else { continue }
+            let srcRed = min(1, max(0, premultipliedRed[index] / premultipliedAlpha[index]))
+            let srcGreen = min(1, max(0, premultipliedGreen[index] / premultipliedAlpha[index]))
+            let srcBlue = min(1, max(0, premultipliedBlue[index] / premultipliedAlpha[index]))
+
+            let dst = pixels[index]
+            let dstAlpha = Double((dst >> 24) & 0xFF) / 255.0
+            let dstRed = Double((dst >> 16) & 0xFF)
+            let dstGreen = Double((dst >> 8) & 0xFF)
+            let dstBlue = Double(dst & 0xFF)
+
+            let outAlpha = alpha + dstAlpha * (1 - alpha)
+            let outRed = srcRed * 255 * alpha + dstRed * (1 - alpha)
+            let outGreen = srcGreen * 255 * alpha + dstGreen * (1 - alpha)
+            let outBlue = srcBlue * 255 * alpha + dstBlue * (1 - alpha)
+
+            let aI = UInt32(max(0, min(255, outAlpha * 255)))
+            let rI = UInt32(max(0, min(255, outRed)))
+            let gI = UInt32(max(0, min(255, outGreen)))
+            let bI = UInt32(max(0, min(255, outBlue)))
+            pixels[index] = (aI << 24) | (rI << 16) | (gI << 8) | bI
+        }
+    }
+
+    /// One separable box blur of `values` in place: a horizontal then a vertical pass, with the outside counted as zero.
+    /// Three of these approximate a Gaussian.
+    private static func boxBlur(_ values: inout [Double], width: Int, height: Int, half: Int) {
+        let window = Double(2 * half + 1)
+        var horizontal = [Double](repeating: 0, count: values.count)
+        for y in 0..<height {
+            for x in 0..<width {
+                var sum = 0.0
+                for offset in -half...half where x + offset >= 0 && x + offset < width {
+                    sum += values[y * width + x + offset]
+                }
+                horizontal[y * width + x] = sum / window
+            }
+        }
+        var vertical = [Double](repeating: 0, count: values.count)
+        for y in 0..<height {
+            for x in 0..<width {
+                var sum = 0.0
+                for offset in -half...half where y + offset >= 0 && y + offset < height {
+                    sum += horizontal[(y + offset) * width + x]
+                }
+                vertical[y * width + x] = sum / window
+            }
+        }
+        values = vertical
     }
 
     /// Paints each pixel of `rect` with the gradient color at its projection onto the `start`-`end` axis.

@@ -67,6 +67,16 @@ public final class CGContext: @unchecked Sendable {
     }
 
     /// Fills `rect` with a linear gradient; `start` and `end` are in the same coordinates as `rect`.
+    /// Starts a blur layer of the given radius; the matching `endBlur` blurs and composites it.
+    public func beginBlur(radius: Double) {
+        drawingCommands.append(.beginBlur(radius: radius))
+    }
+
+    /// Ends the blur layer started by the last unmatched `beginBlur`.
+    public func endBlur() {
+        drawingCommands.append(.endBlur)
+    }
+
     public func fillLinearGradient(in rect: CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
         drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
     }
@@ -108,6 +118,10 @@ public final class CGContext: @unchecked Sendable {
         case popClip
         /// A linear gradient filling `rect`: `start` and `end` are in the same coordinates as `rect`.
         case fillLinearGradient(CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double)
+        /// Starts drawing into a transparent layer that is blurred by `radius` and composited at `endBlur`.
+        case beginBlur(radius: Double)
+        /// Blurs the layer started by the matching `beginBlur` and composites it over what was drawn before.
+        case endBlur
     }
 
     public private(set) var drawingCommands: [DrawingCommand] = []
