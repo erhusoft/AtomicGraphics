@@ -12,10 +12,14 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     public private(set) var height: Int
     public private(set) var pixels: [UInt32]
     public private(set) var isDrawing: Bool = false
-    /// Clip rectangles in effect before each `pushClip`, restored by `popClip`.
-    private var clipStack: [CGRect?] = []
-    /// The clip rectangle drawing is limited to, or nil when nothing is clipped.
-    private var activeClip: CGRect?
+    /// The clip in effect: the rectangle bounds (their overlap), and the polygon clips that must all contain a pixel.
+    private struct ClipState {
+        var bounds: CGRect?
+        var polygonClips: [[[CGPoint]]] = []
+    }
+    /// Clip states in effect before each push, restored by `popClip`.
+    private var clipStack: [ClipState] = []
+    private var clip = ClipState()
 
     /// The overlap of two rectangles; empty when they do not overlap.
     private static func intersection(_ a: CGRect, _ b: CGRect) -> CGRect {
@@ -28,6 +32,22 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
 
     private static func contains(_ rect: CGRect, x: Double, y: Double) -> Bool {
         x >= rect.minX && x < rect.maxX && y >= rect.minY && y < rect.maxY
+    }
+
+    /// Whether (x, y) lies inside the polygons, by counting crossings of every edge (even-odd rule).
+    private static func containsEvenOdd(_ polygons: [[CGPoint]], x: Double, y: Double) -> Bool {
+        var inside = false
+        for polygon in polygons where polygon.count > 1 {
+            var previous = polygon[polygon.count - 1]
+            for current in polygon {
+                if (current.y > y) != (previous.y > y) {
+                    let crossingX = previous.x + (y - previous.y) / (current.y - previous.y) * (current.x - previous.x)
+                    if x < crossingX { inside.toggle() }
+                }
+                previous = current
+            }
+        }
+        return inside
     }
 
     /// Ratio of device pixels to drawing units (e.g. 2.0 on Retina). Commands are authored in points.
@@ -49,7 +69,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     public func beginDraw() {
         isDrawing = true
         clipStack.removeAll()
-        activeClip = nil
+        clip = ClipState()
     }
 
     public func endDraw() -> Bool {
@@ -94,11 +114,14 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             case .fillRoundedRect(let rect, let rx, let ry, let color, let alpha):
                 fillRoundedRect(sr(rect), rx: rx * s, ry: ry * s, color: color, alpha: alpha)
             case .pushClip(let rect):
-                clipStack.append(activeClip)
+                clipStack.append(clip)
                 let scaled = sr(rect)
-                activeClip = activeClip.map { Self.intersection($0, scaled) } ?? scaled
+                clip.bounds = clip.bounds.map { Self.intersection($0, scaled) } ?? scaled
+            case .pushClipPolygons(let polygons):
+                clipStack.append(clip)
+                clip.polygonClips.append(polygons.map { $0.map { sp($0) } })
             case .popClip:
-                activeClip = clipStack.popLast() ?? nil
+                clip = clipStack.popLast() ?? ClipState()
             case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
                 fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
             case .fillEllipse(let rect, let color, let alpha):
@@ -133,7 +156,10 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     @inline(__always)
     public func blendPixel(x: Int, y: Int, srcColor: CGColor, srcAlpha: Double) {
         guard x >= 0 && x < width && y >= 0 && y < height else { return }
-        if let clip = activeClip, !Self.contains(clip, x: Double(x) + 0.5, y: Double(y) + 0.5) { return }
+        let px = Double(x) + 0.5
+        let py = Double(y) + 0.5
+        if let bounds = clip.bounds, !Self.contains(bounds, x: px, y: py) { return }
+        for polygons in clip.polygonClips where !Self.containsEvenOdd(polygons, x: px, y: py) { return }
         let effAlpha = max(0.0, min(1.0, srcColor.alpha * srcAlpha))
         if effAlpha >= 0.999 {
             pixels[y * width + x] = packPixel(srcColor, alpha: 1.0)
@@ -205,7 +231,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     }
 
     private func fillRect(_ rect: CGRect, color: CGColor, alpha: Double) {
-        let bounds = activeClip.map { Self.intersection(rect, $0) } ?? rect
+        let bounds = clip.bounds.map { Self.intersection(rect, $0) } ?? rect
         let minX = max(0, Int(bounds.minX))
         let maxX = min(width, Int(ceil(bounds.maxX)))
         let minY = max(0, Int(bounds.minY))
@@ -214,7 +240,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         guard minX < maxX && minY < maxY else { return }
 
         // Opaque fast path: write rows directly without per-pixel blending or bounds checks.
-        if color.alpha * alpha >= 0.999 {
+        if color.alpha * alpha >= 0.999 && clip.polygonClips.isEmpty {
             let packed = packPixel(color, alpha: 1.0)
             let w = width
             pixels.withUnsafeMutableBufferPointer { buf in

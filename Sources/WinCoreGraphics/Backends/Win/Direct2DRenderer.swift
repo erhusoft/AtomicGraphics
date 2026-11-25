@@ -175,7 +175,7 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: rx, radiusY: ry)
                 D2DRenderTargetFillRoundedRectangle(rt, d2dRounded, d2dCol)
 
-            case .pushClip, .popClip:
+            case .pushClip, .pushClipPolygons, .popClip:
                 // Clip commands are not sent to Direct2D yet. Unverified on Windows.
                 break
 

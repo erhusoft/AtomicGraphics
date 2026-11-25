@@ -56,6 +56,11 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.pushClip(rect))
     }
 
+    /// Limits following drawing to the inside of `polygons` until `popClip`.
+    public func pushClip(polygons: [[CGPoint]]) {
+        drawingCommands.append(.pushClipPolygons(polygons))
+    }
+
     /// Ends the clip started by the last `pushClip`.
     public func popClip() {
         drawingCommands.append(.popClip)
@@ -97,6 +102,8 @@ public final class CGContext: @unchecked Sendable {
         case drawText(String, CGRect, String, Double, CGColor)
         /// Limits drawing to `rect` until the matching `popClip`. Nested clips intersect.
         case pushClip(CGRect)
+        /// Limits drawing to the inside of the polygons (even-odd) until `popClip`. Each polygon is one subpath.
+        case pushClipPolygons([[CGPoint]])
         /// Restores the clip in effect before the last `pushClip`.
         case popClip
         /// A linear gradient filling `rect`: `start` and `end` are in the same coordinates as `rect`.
