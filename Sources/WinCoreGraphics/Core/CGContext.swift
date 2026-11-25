@@ -1,0 +1,107 @@
+import Foundation
+
+public final class CGContext: @unchecked Sendable {
+    public var bounds: CGRect
+    public var fillColor: CGColor = .black
+    public var strokeColor: CGColor = .black
+    public var lineWidth: Double = 1.0
+    public var alpha: Double = 1.0
+    public var transform: CGAffineTransform = .identity
+
+    private var gstateStack: [(fill: CGColor, stroke: CGColor, width: Double, alpha: Double, transform: CGAffineTransform)] = []
+
+    public weak var renderTarget: (any D2DRenderTargetBackend)?
+
+    public init(bounds: CGRect, renderTarget: (any D2DRenderTargetBackend)? = nil) {
+        self.bounds = bounds
+        self.renderTarget = renderTarget
+    }
+
+    public func saveGState() {
+        gstateStack.append((fillColor, strokeColor, lineWidth, alpha, transform))
+    }
+
+    public func restoreGState() {
+        guard let state = gstateStack.popLast() else { return }
+        self.fillColor = state.fill
+        self.strokeColor = state.stroke
+        self.lineWidth = state.width
+        self.alpha = state.alpha
+        self.transform = state.transform
+    }
+
+    public func setFillColor(_ color: CGColor) { self.fillColor = color }
+    public func setStrokeColor(_ color: CGColor) { self.strokeColor = color }
+    public func setLineWidth(_ width: Double) { self.lineWidth = width }
+    public func setAlpha(_ alpha: Double) { self.alpha = alpha }
+
+    public func concatenate(_ ctm: CGAffineTransform) {
+        self.transform = self.transform.concatenating(ctm)
+    }
+
+    public func translateBy(x tx: Double, y ty: Double) {
+        concatenate(CGAffineTransform(translationX: tx, y: ty))
+    }
+
+    public func scaleBy(x sx: Double, y sy: Double) {
+        concatenate(CGAffineTransform(scaleX: sx, y: sy))
+    }
+
+    public func fill(_ rect: CGRect) {
+        drawingCommands.append(.fillRect(rect, fillColor, alpha))
+    }
+
+    public func stroke(_ rect: CGRect) {
+        drawingCommands.append(.strokeRect(rect, strokeColor, lineWidth, alpha))
+    }
+
+    public func fillPath(_ path: CGPath) {
+        drawingCommands.append(.fillPath(path, fillColor, alpha))
+    }
+
+    public func strokePath(_ path: CGPath) {
+        drawingCommands.append(.strokePath(path, strokeColor, lineWidth, alpha))
+    }
+
+    public func fillEllipse(in rect: CGRect) {
+        drawingCommands.append(.fillEllipse(rect, fillColor, alpha))
+    }
+
+    public func strokeEllipse(in rect: CGRect) {
+        drawingCommands.append(.strokeEllipse(rect, strokeColor, lineWidth, alpha))
+    }
+
+    public enum DrawingCommand: Sendable, Equatable {
+        case fillRect(CGRect, CGColor, Double)
+        case strokeRect(CGRect, CGColor, Double, Double)
+        case fillRoundedRect(CGRect, Double, Double, CGColor, Double)
+        case fillEllipse(CGRect, CGColor, Double)
+        case strokeEllipse(CGRect, CGColor, Double, Double)
+        case fillPath(CGPath, CGColor, Double)
+        case strokePath(CGPath, CGColor, Double, Double)
+        case drawText(String, CGRect, String, Double, CGColor)
+    }
+
+    public private(set) var drawingCommands: [DrawingCommand] = []
+
+    public func clearCommands() {
+        drawingCommands.removeAll(keepingCapacity: true)
+    }
+
+    public func fillRoundedRect(in rect: CGRect, cornerRadius: Double) {
+        drawingCommands.append(.fillRoundedRect(rect, cornerRadius, cornerRadius, fillColor, alpha))
+    }
+
+    public func showTextAtPoint(x: Double, y: Double, text: String, fontName: String = "Segoe UI Variable", fontSize: Double = 16.0) {
+        let textRect = CGRect(x: x, y: y, width: Double(text.count) * (fontSize * 0.52), height: fontSize * 1.2)
+        drawingCommands.append(.drawText(text, textRect, fontName, fontSize, fillColor))
+    }
+
+    public func flush() {
+        if let rt = renderTarget {
+            rt.execute(commands: drawingCommands)
+            rt.executeCommands()
+        }
+        clearCommands()
+    }
+}

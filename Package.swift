@@ -27,11 +27,21 @@ let package = Package(
         ),
         .target(
             name: "WinCoreGraphics",
-            dependencies: ["CDirect2D"]
+            dependencies: ["CDirect2D"],
+            swiftSettings: [
+                .define("STANDALONE"),
+                // The software rasterizer is pixel-bound: keep it optimized even in debug builds.
+                .unsafeFlags(["-O"], .when(platforms: [.macOS], configuration: .debug))
+            ]
         ),
         .testTarget(
             name: "WinCoreGraphicsTests",
             dependencies: ["WinCoreGraphics"]
+        ),
+        .testTarget(
+            name: "WinCoreGraphicsNativeMacTests",
+            dependencies: ["WinCoreGraphics"],
+            path: "Tests/WinCoreGraphicsNativeMacTests"
         ),
     ]
 )

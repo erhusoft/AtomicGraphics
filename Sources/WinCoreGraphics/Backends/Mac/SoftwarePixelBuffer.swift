@@ -1,0 +1,614 @@
+import Foundation
+#if canImport(AppKit)
+import class AppKit.NSBitmapImageRep
+import class AppKit.NSColor
+import class AppKit.NSFont
+import class AppKit.NSGraphicsContext
+import struct CoreGraphics.CGPoint
+#endif
+
+public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unchecked Sendable {
+    public private(set) var width: Int
+    public private(set) var height: Int
+    public private(set) var pixels: [UInt32]
+    public private(set) var isDrawing: Bool = false
+
+    /// Ratio of device pixels to drawing units (e.g. 2.0 on Retina). Commands are authored in points.
+    public var scale: Double = 1.0
+    public var size: CGSize {
+        CGSize(width: Double(width), height: Double(height))
+    }
+
+    public init(width: Int, height: Int) {
+        self.width = max(1, width)
+        self.height = max(1, height)
+        self.pixels = [UInt32](repeating: 0xFFFFFFFF, count: self.width * self.height)
+    }
+
+    public convenience init(size: CGSize) {
+        self.init(width: Int(size.width), height: Int(size.height))
+    }
+
+    public func beginDraw() {
+        isDrawing = true
+    }
+
+    public func endDraw() -> Bool {
+        isDrawing = false
+        return true
+    }
+
+    public func clear(color: CGColor) {
+        let pixel = packPixel(color)
+        pixels.withUnsafeMutableBufferPointer { buf in
+            if let base = buf.baseAddress {
+                base.update(repeating: pixel, count: buf.count)
+            }
+        }
+    }
+
+    public func resize(size: CGSize) {
+        let newW = max(1, Int(size.width))
+        let newH = max(1, Int(size.height))
+        if newW != width || newH != height {
+            self.width = newW
+            self.height = newH
+            self.pixels = [UInt32](repeating: 0xFFFFFFFF, count: newW * newH)
+        }
+    }
+
+    public func execute(commands: [CGContext.DrawingCommand]) {
+        guard isDrawing else { return }
+        let s = scale
+        @inline(__always) func sr(_ r: CGRect) -> CGRect {
+            s == 1.0 ? r : CGRect(x: r.origin.x * s, y: r.origin.y * s, width: r.size.width * s, height: r.size.height * s)
+        }
+        for cmd in commands {
+            switch cmd {
+            case .fillRect(let rect, let color, let alpha):
+                fillRect(sr(rect), color: color, alpha: alpha)
+            case .strokeRect(let rect, let color, let lineWidth, let alpha):
+                strokeRect(sr(rect), color: color, lineWidth: lineWidth * s, alpha: alpha)
+            case .fillRoundedRect(let rect, let rx, let ry, let color, let alpha):
+                fillRoundedRect(sr(rect), rx: rx * s, ry: ry * s, color: color, alpha: alpha)
+            case .fillEllipse(let rect, let color, let alpha):
+                fillEllipse(sr(rect), color: color, alpha: alpha)
+            case .strokeEllipse(let rect, let color, let lineWidth, let alpha):
+                strokeEllipse(sr(rect), color: color, lineWidth: lineWidth * s, alpha: alpha)
+            case .fillPath(let path, let color, let alpha):
+                fillPath(path, color: color, alpha: alpha)
+            case .strokePath(let path, let color, let lineWidth, let alpha):
+                strokePath(path, color: color, lineWidth: lineWidth * s, alpha: alpha)
+            case .drawText(let text, let frame, let fontName, let fontSize, let color):
+                drawSimpleText(text, frame: sr(frame), fontName: fontName, fontSize: fontSize, color: color)
+            }
+        }
+    }
+
+    @inline(__always)
+    private func packPixel(_ color: CGColor, alpha: Double = 1.0) -> UInt32 {
+        let a = UInt32(max(0, min(255, (color.alpha * alpha) * 255.0)))
+        let r = UInt32(max(0, min(255, color.red * 255.0)))
+        let g = UInt32(max(0, min(255, color.green * 255.0)))
+        let b = UInt32(max(0, min(255, color.blue * 255.0)))
+        return (a << 24) | (r << 16) | (g << 8) | b
+    }
+
+    @inline(__always)
+    public func setPixel(x: Int, y: Int, color: UInt32) {
+        guard x >= 0 && x < width && y >= 0 && y < height else { return }
+        pixels[y * width + x] = color
+    }
+
+    @inline(__always)
+    public func blendPixel(x: Int, y: Int, srcColor: CGColor, srcAlpha: Double) {
+        guard x >= 0 && x < width && y >= 0 && y < height else { return }
+        let effAlpha = max(0.0, min(1.0, srcColor.alpha * srcAlpha))
+        if effAlpha >= 0.999 {
+            pixels[y * width + x] = packPixel(srcColor, alpha: 1.0)
+            return
+        }
+        if effAlpha <= 0.001 { return }
+
+        let dst = pixels[y * width + x]
+        let dstB = Double(dst & 0xFF)
+        let dstG = Double((dst >> 8) & 0xFF)
+        let dstR = Double((dst >> 16) & 0xFF)
+        let dstA = Double((dst >> 24) & 0xFF) / 255.0
+
+        let srcR = srcColor.red * 255.0
+        let srcG = srcColor.green * 255.0
+        let srcB = srcColor.blue * 255.0
+
+        let outA = effAlpha + dstA * (1.0 - effAlpha)
+        let outR = (srcR * effAlpha + dstR * (1.0 - effAlpha))
+        let outG = (srcG * effAlpha + dstG * (1.0 - effAlpha))
+        let outB = (srcB * effAlpha + dstB * (1.0 - effAlpha))
+
+        let rI = UInt32(max(0, min(255, outR)))
+        let gI = UInt32(max(0, min(255, outG)))
+        let bI = UInt32(max(0, min(255, outB)))
+        let aI = UInt32(max(0, min(255, outA * 255.0)))
+
+        pixels[y * width + x] = (aI << 24) | (rI << 16) | (gI << 8) | bI
+    }
+
+    private func fillRect(_ rect: CGRect, color: CGColor, alpha: Double) {
+        let minX = max(0, Int(rect.minX))
+        let maxX = min(width, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(rect.minY))
+        let maxY = min(height, Int(ceil(rect.maxY)))
+
+        guard minX < maxX && minY < maxY else { return }
+
+        // Opaque fast path: write rows directly without per-pixel blending or bounds checks.
+        if color.alpha * alpha >= 0.999 {
+            let packed = packPixel(color, alpha: 1.0)
+            let w = width
+            pixels.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                for y in minY..<maxY {
+                    (base + y * w + minX).update(repeating: packed, count: maxX - minX)
+                }
+            }
+            return
+        }
+
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+            }
+        }
+    }
+
+    private func strokeRect(_ rect: CGRect, color: CGColor, lineWidth: Double, alpha: Double) {
+        let half = lineWidth / 2.0
+        fillRect(CGRect(x: rect.minX - half, y: rect.minY - half, width: rect.width + lineWidth, height: lineWidth), color: color, alpha: alpha)
+        fillRect(CGRect(x: rect.minX - half, y: rect.maxY - half, width: rect.width + lineWidth, height: lineWidth), color: color, alpha: alpha)
+        fillRect(CGRect(x: rect.minX - half, y: rect.minY + half, width: lineWidth, height: max(0, rect.height - lineWidth)), color: color, alpha: alpha)
+        fillRect(CGRect(x: rect.maxX - half, y: rect.minY + half, width: lineWidth, height: max(0, rect.height - lineWidth)), color: color, alpha: alpha)
+    }
+
+    private func fillRoundedRect(_ rect: CGRect, rx: Double, ry: Double, color: CGColor, alpha: Double) {
+        guard rect.width > 0 && rect.height > 0 else { return }
+        let radius = max(1.0, min(rx, min(rect.width / 2.0, rect.height / 2.0)))
+        let minX = max(0, Int(rect.minX))
+        let maxX = min(width, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(rect.minY))
+        let maxY = min(height, Int(ceil(rect.maxY)))
+
+        guard minX < maxX && minY < maxY else { return }
+
+        let innerLeft = rect.minX + radius
+        let innerRight = rect.maxX - radius
+        let innerTop = rect.minY + radius
+        let innerBottom = rect.maxY - radius
+
+        for y in minY..<maxY {
+            let dy = Double(y) + 0.5
+            for x in minX..<maxX {
+                let dx = Double(x) + 0.5
+                var inside = true
+                if dx < innerLeft && dy < innerTop {
+                    inside = hypot(dx - innerLeft, dy - innerTop) <= radius
+                } else if dx > innerRight && dy < innerTop {
+                    inside = hypot(dx - innerRight, dy - innerTop) <= radius
+                } else if dx < innerLeft && dy > innerBottom {
+                    inside = hypot(dx - innerLeft, dy - innerBottom) <= radius
+                } else if dx > innerRight && dy > innerBottom {
+                    inside = hypot(dx - innerRight, dy - innerBottom) <= radius
+                }
+                if inside {
+                    blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                }
+            }
+        }
+    }
+
+    private func fillEllipse(_ rect: CGRect, color: CGColor, alpha: Double) {
+        let rx = rect.width / 2.0
+        let ry = rect.height / 2.0
+        guard rx > 0 && ry > 0 else { return }
+        let cx = rect.minX + rx
+        let cy = rect.minY + ry
+
+        let minX = max(0, Int(rect.minX))
+        let maxX = min(width, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(rect.minY))
+        let maxY = min(height, Int(ceil(rect.maxY)))
+
+        guard minX < maxX && minY < maxY else { return }
+
+        for y in minY..<maxY {
+            let dy = (Double(y) + 0.5 - cy) / ry
+            for x in minX..<maxX {
+                let dx = (Double(x) + 0.5 - cx) / rx
+                if (dx * dx + dy * dy) <= 1.0 {
+                    blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                }
+            }
+        }
+    }
+
+    private func strokeEllipse(_ rect: CGRect, color: CGColor, lineWidth: Double, alpha: Double) {
+        let rx = rect.width / 2.0
+        let ry = rect.height / 2.0
+        guard rx > 0 && ry > 0 else { return }
+        let cx = rect.minX + rx
+        let cy = rect.minY + ry
+
+        let minX = max(0, Int(rect.minX - lineWidth))
+        let maxX = min(width, Int(ceil(rect.maxX + lineWidth)))
+        let minY = max(0, Int(rect.minY - lineWidth))
+        let maxY = min(height, Int(ceil(rect.maxY + lineWidth)))
+
+        guard minX < maxX && minY < maxY else { return }
+
+        let halfW = lineWidth / (2.0 * min(rx, ry))
+
+        for y in minY..<maxY {
+            let dy = (Double(y) + 0.5 - cy) / ry
+            for x in minX..<maxX {
+                let dx = (Double(x) + 0.5 - cx) / rx
+                let dist = sqrt(dx * dx + dy * dy)
+                if abs(dist - 1.0) <= halfW {
+                    blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                }
+            }
+        }
+    }
+
+    private func fillPath(_ path: CGPath, color: CGColor, alpha: Double) {
+        guard scale.isFinite, scale > 0 else { return }
+        let subpaths = flattenedSubpaths(path).map { points in
+            points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+        }
+        let allPoints = subpaths.flatMap { $0 }
+        guard !allPoints.isEmpty,
+              allPoints.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+            return
+        }
+
+        let minY = Int(floor(max(0, min(Double(height), allPoints.map(\.y).min() ?? 0))))
+        let maxY = Int(ceil(max(0, min(Double(height), allPoints.map(\.y).max() ?? 0))))
+        guard minY < maxY else { return }
+
+        for y in minY..<maxY {
+            let scanY = Double(y) + 0.5
+            var intersections: [Double] = []
+            for points in subpaths where points.count > 1 {
+                for index in points.indices {
+                    let start = points[index]
+                    let end = points[(index + 1) % points.count]
+                    guard (start.y <= scanY && end.y > scanY) ||
+                          (end.y <= scanY && start.y > scanY) else {
+                        continue
+                    }
+                    let fraction = (scanY - start.y) / (end.y - start.y)
+                    intersections.append(start.x + fraction * (end.x - start.x))
+                }
+            }
+
+            intersections.sort()
+            guard intersections.count > 1 else { continue }
+            for index in stride(from: 0, to: intersections.count - 1, by: 2) {
+                let left = intersections[index]
+                let right = intersections[index + 1]
+                let minX = Int(max(0, min(Double(width), ceil(left - 0.5))))
+                let maxX = Int(max(0, min(Double(width), ceil(right - 0.5))))
+                guard minX < maxX else { continue }
+                for x in minX..<maxX {
+                    blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                }
+            }
+        }
+    }
+
+    private func strokePath(_ path: CGPath, color: CGColor, lineWidth: Double, alpha: Double) {
+        guard scale.isFinite, scale > 0, lineWidth.isFinite, lineWidth > 0 else { return }
+        let subpaths = flattenedSubpaths(path).map { points in
+            points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+        }
+        guard subpaths.flatMap({ $0 }).allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
+        for points in subpaths where points.count > 1 {
+            for index in 1..<points.count {
+                strokeSegment(
+                    from: points[index - 1],
+                    to: points[index],
+                    color: color,
+                    lineWidth: lineWidth,
+                    alpha: alpha
+                )
+            }
+        }
+    }
+
+    private func flattenedSubpaths(_ path: CGPath) -> [[CGPoint]] {
+        let curveSteps = 12
+        var subpaths: [[CGPoint]] = []
+        var points: [CGPoint] = []
+        var currentPoint: CGPoint?
+        var startPoint: CGPoint?
+
+        for element in path.elements {
+            switch element {
+            case .moveToPoint(let point):
+                if !points.isEmpty {
+                    subpaths.append(points)
+                }
+                points = [point]
+                currentPoint = point
+                startPoint = point
+            case .addLineToPoint(let point):
+                guard currentPoint != nil else { continue }
+                points.append(point)
+                currentPoint = point
+            case .addQuadCurveToPoint(let control, let point):
+                guard let start = currentPoint else { continue }
+                for step in 1...curveSteps {
+                    let t = Double(step) / Double(curveSteps)
+                    let inverse = 1 - t
+                    points.append(CGPoint(
+                        x: inverse * inverse * start.x + 2 * inverse * t * control.x + t * t * point.x,
+                        y: inverse * inverse * start.y + 2 * inverse * t * control.y + t * t * point.y
+                    ))
+                }
+                currentPoint = point
+            case .addCurveToPoint(let control1, let control2, let point):
+                guard let start = currentPoint else { continue }
+                for step in 1...curveSteps {
+                    let t = Double(step) / Double(curveSteps)
+                    let inverse = 1 - t
+                    points.append(CGPoint(
+                        x: inverse * inverse * inverse * start.x
+                            + 3 * inverse * inverse * t * control1.x
+                            + 3 * inverse * t * t * control2.x
+                            + t * t * t * point.x,
+                        y: inverse * inverse * inverse * start.y
+                            + 3 * inverse * inverse * t * control1.y
+                            + 3 * inverse * t * t * control2.y
+                            + t * t * t * point.y
+                    ))
+                }
+                currentPoint = point
+            case .closeSubpath:
+                if let startPoint, points.last != startPoint {
+                    points.append(startPoint)
+                }
+                if !points.isEmpty {
+                    subpaths.append(points)
+                }
+                points = []
+                currentPoint = nil
+                startPoint = nil
+            }
+        }
+
+        if !points.isEmpty {
+            subpaths.append(points)
+        }
+        return subpaths
+    }
+
+    private func strokeSegment(
+        from start: CGPoint,
+        to end: CGPoint,
+        color: CGColor,
+        lineWidth: Double,
+        alpha: Double
+    ) {
+        let radius = lineWidth / 2
+        let minX = Int(floor(max(0, min(Double(width), min(start.x, end.x) - radius))))
+        let maxX = Int(ceil(max(0, min(Double(width), max(start.x, end.x) + radius))))
+        let minY = Int(floor(max(0, min(Double(height), min(start.y, end.y) - radius))))
+        let maxY = Int(ceil(max(0, min(Double(height), max(start.y, end.y) + radius))))
+        guard minX < maxX, minY < maxY else { return }
+
+        let deltaX = end.x - start.x
+        let deltaY = end.y - start.y
+        let lengthSquared = deltaX * deltaX + deltaY * deltaY
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let pointX = Double(x) + 0.5
+                let pointY = Double(y) + 0.5
+                let projection = lengthSquared == 0
+                    ? 0
+                    : max(0, min(1, ((pointX - start.x) * deltaX + (pointY - start.y) * deltaY) / lengthSquared))
+                let nearestX = start.x + projection * deltaX
+                let nearestY = start.y + projection * deltaY
+                let distanceX = pointX - nearestX
+                let distanceY = pointY - nearestY
+                if distanceX * distanceX + distanceY * distanceY <= radius * radius {
+                    blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                }
+            }
+        }
+    }
+
+    private func drawSimpleText(
+        _ text: String,
+        frame: CGRect,
+        fontName: String,
+        fontSize: Double,
+        color: CGColor
+    ) {
+        #if canImport(AppKit)
+        drawNativeText(text, frame: frame, fontName: fontName, fontSize: fontSize, color: color)
+        #else
+        let g = max(1, Int(scale.rounded()))
+        var cursorX = Int(frame.minX)
+        let cursorY = Int(frame.minY)
+        for char in text {
+            if cursorX + 8 * g >= width { break }
+            let glyph = CharacterGlyphs.bitmap(for: char)
+            for row in 0..<8 {
+                let mask = glyph[row]
+                for col in 0..<8 {
+                    if (mask & (1 << (7 - col))) != 0 {
+                        for dy in 0..<g {
+                            for dx in 0..<g {
+                                blendPixel(x: cursorX + col * g + dx, y: cursorY + row * g + dy, srcColor: color, srcAlpha: 1.0)
+                            }
+                        }
+                    }
+                }
+            }
+            cursorX += 8 * g
+        }
+        #endif
+    }
+
+    #if canImport(AppKit)
+    private func drawNativeText(
+        _ text: String,
+        frame: CGRect,
+        fontName: String,
+        fontSize: Double,
+        color: CGColor
+    ) {
+        guard !text.isEmpty, frame.width > 0, frame.height > 0 else { return }
+
+        let bitmapWidth = max(1, min(width, Int(ceil(frame.width))))
+        let bitmapHeight = max(1, min(height, Int(ceil(frame.height))))
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: bitmapWidth,
+            pixelsHigh: bitmapHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            assertionFailure("Could not allocate a bitmap for text rendering")
+            return
+        }
+        guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+            assertionFailure("Could not create a graphics context for text rendering")
+            return
+        }
+
+        let scaledFontSize = CGFloat(max(1, fontSize * scale))
+        let font: NSFont
+        if fontName == "System" || fontName == "Segoe UI Variable" {
+            font = NSFont.systemFont(ofSize: scaledFontSize)
+        } else {
+            font = NSFont(name: fontName, size: scaledFontSize) ?? NSFont.systemFont(ofSize: scaledFontSize)
+        }
+
+        let foregroundColor: NSColor
+        if color.red == 0, color.green == 0, color.blue == 0 {
+            foregroundColor = NSColor.labelColor.withAlphaComponent(CGFloat(color.alpha))
+        } else {
+            foregroundColor = NSColor(
+                srgbRed: CGFloat(color.red),
+                green: CGFloat(color.green),
+                blue: CGFloat(color.blue),
+                alpha: CGFloat(color.alpha)
+            )
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        (text as NSString).draw(
+            at: CoreGraphics.CGPoint(x: 0, y: 0),
+            withAttributes: [.font: font, .foregroundColor: foregroundColor]
+        )
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+
+        let originX = Int(frame.minX.rounded(.down))
+        let originY = Int(frame.minY.rounded(.down))
+        for sourceY in 0..<bitmapHeight {
+            let destinationY = originY + bitmapHeight - sourceY - 1
+            for sourceX in 0..<bitmapWidth {
+                guard let source = bitmap.colorAt(x: sourceX, y: sourceY),
+                      let rgb = source.usingColorSpace(.deviceRGB) else {
+                    continue
+                }
+                let alpha = Double(rgb.alphaComponent)
+                guard alpha > 0.001 else { continue }
+                let sourceColor = CGColor(
+                    red: Double(rgb.redComponent),
+                    green: Double(rgb.greenComponent),
+                    blue: Double(rgb.blueComponent),
+                    alpha: 1
+                )
+                blendPixel(
+                    x: originX + sourceX,
+                    y: destinationY,
+                    srcColor: sourceColor,
+                    srcAlpha: alpha
+                )
+            }
+        }
+    }
+    #endif
+
+    public func exportBMPData() -> [UInt8] {
+        let headerSize = 54
+        let imageSize = width * height * 4
+        let fileSize = headerSize + imageSize
+
+        var data = [UInt8](repeating: 0, count: fileSize)
+
+        data[0] = 0x42 // 'B'
+        data[1] = 0x4D // 'M'
+        data[2] = UInt8(fileSize & 0xFF)
+        data[3] = UInt8((fileSize >> 8) & 0xFF)
+        data[4] = UInt8((fileSize >> 16) & 0xFF)
+        data[5] = UInt8((fileSize >> 24) & 0xFF)
+
+        data[10] = UInt8(headerSize)
+
+        data[14] = 40
+        data[18] = UInt8(width & 0xFF)
+        data[19] = UInt8((width >> 8) & 0xFF)
+        data[20] = UInt8((width >> 16) & 0xFF)
+        data[21] = UInt8((width >> 24) & 0xFF)
+
+        let rawHeight = UInt32(bitPattern: Int32(-height))
+        data[22] = UInt8(rawHeight & 0xFF)
+        data[23] = UInt8((rawHeight >> 8) & 0xFF)
+        data[24] = UInt8((rawHeight >> 16) & 0xFF)
+        data[25] = UInt8((rawHeight >> 24) & 0xFF)
+
+        data[26] = 1
+        data[28] = 32
+
+        var offset = headerSize
+        for pixel in pixels {
+            data[offset]     = UInt8(pixel & 0xFF)
+            data[offset + 1] = UInt8((pixel >> 8) & 0xFF)
+            data[offset + 2] = UInt8((pixel >> 16) & 0xFF)
+            data[offset + 3] = UInt8((pixel >> 24) & 0xFF)
+            offset += 4
+        }
+
+        return data
+    }
+}
+
+private enum CharacterGlyphs {
+    static func bitmap(for char: Character) -> [UInt8] {
+        switch char {
+        case "A", "a": return [0x18, 0x24, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00]
+        case "B", "b": return [0x7C, 0x42, 0x42, 0x7C, 0x42, 0x42, 0x7C, 0x00]
+        case "C", "c": return [0x3C, 0x42, 0x40, 0x40, 0x40, 0x42, 0x3C, 0x00]
+        case "D", "d": return [0x78, 0x44, 0x42, 0x42, 0x42, 0x44, 0x78, 0x00]
+        case "E", "e": return [0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x7E, 0x00]
+        case "F", "f": return [0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x40, 0x00]
+        case "G", "g": return [0x3C, 0x42, 0x40, 0x4E, 0x42, 0x42, 0x3C, 0x00]
+        case "H", "h": return [0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00]
+        case "I", "i": return [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00]
+        case "O", "o": return [0x3C, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00]
+        case "S", "s": return [0x3C, 0x42, 0x40, 0x3C, 0x02, 0x42, 0x3C, 0x00]
+        case "T", "t": return [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00]
+        case "0"..."9": return [0x3C, 0x46, 0x4A, 0x52, 0x62, 0x42, 0x3C, 0x00]
+        case " ": return [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+        default: return [0x7E, 0x42, 0x5A, 0x5A, 0x42, 0x7E, 0x00, 0x00]
+        }
+    }
+}
