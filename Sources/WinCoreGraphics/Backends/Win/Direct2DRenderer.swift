@@ -175,6 +175,10 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 let d2dRounded = D2DRoundedRect(rect: d2dRect, radiusX: rx, radiusY: ry)
                 D2DRenderTargetFillRoundedRectangle(rt, d2dRounded, d2dCol)
 
+            case .fillLinearGradient:
+                // Not drawn on Direct2D yet: it needs an ID2D1LinearGradientBrush wrapper in CDirect2D. Unverified on Windows.
+                break
+
             case .fillEllipse(let rect, let color, let alpha):
                 var d2dCol = color.d2dColor
                 if alpha < 1.0 { d2dCol.a *= alpha }

@@ -80,6 +80,8 @@ public final class CGContext: @unchecked Sendable {
         case fillPath(CGPath, CGColor, Double)
         case strokePath(CGPath, CGColor, Double, Double)
         case drawText(String, CGRect, String, Double, CGColor)
+        /// A linear gradient filling `rect`: `start` and `end` are in the same coordinates as `rect`.
+        case fillLinearGradient(CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double)
     }
 
     public private(set) var drawingCommands: [DrawingCommand] = []
@@ -103,5 +105,16 @@ public final class CGContext: @unchecked Sendable {
             rt.executeCommands()
         }
         clearCommands()
+    }
+}
+
+/// One color stop of a gradient: a color at a position from 0 to 1 along the gradient.
+public struct CGGradientStop: Equatable, Sendable {
+    public var color: CGColor
+    public var location: Double
+
+    public init(color: CGColor, location: Double) {
+        self.color = color
+        self.location = location
     }
 }

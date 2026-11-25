@@ -63,6 +63,9 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         @inline(__always) func sr(_ r: CGRect) -> CGRect {
             s == 1.0 ? r : CGRect(x: r.origin.x * s, y: r.origin.y * s, width: r.size.width * s, height: r.size.height * s)
         }
+        @inline(__always) func sp(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x * s, y: p.y * s)
+        }
         for cmd in commands {
             switch cmd {
             case .fillRect(let rect, let color, let alpha):
@@ -71,6 +74,8 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 strokeRect(sr(rect), color: color, lineWidth: lineWidth * s, alpha: alpha)
             case .fillRoundedRect(let rect, let rx, let ry, let color, let alpha):
                 fillRoundedRect(sr(rect), rx: rx * s, ry: ry * s, color: color, alpha: alpha)
+            case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
+                fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
             case .fillEllipse(let rect, let color, let alpha):
                 fillEllipse(sr(rect), color: color, alpha: alpha)
             case .strokeEllipse(let rect, let color, let lineWidth, let alpha):
@@ -131,6 +136,46 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let aI = UInt32(max(0, min(255, outA * 255.0)))
 
         pixels[y * width + x] = (aI << 24) | (rI << 16) | (gI << 8) | bI
+    }
+
+    /// Paints each pixel of `rect` with the gradient color at its projection onto the `start`-`end` axis.
+    private func fillLinearGradient(_ rect: CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double) {
+        let minX = max(0, Int(rect.minX))
+        let maxX = min(width, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(rect.minY))
+        let maxY = min(height, Int(ceil(rect.maxY)))
+        guard minX < maxX && minY < maxY, !stops.isEmpty else { return }
+
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let lengthSquared = dx * dx + dy * dy
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let px = Double(x) + 0.5
+                let py = Double(y) + 0.5
+                let t = lengthSquared == 0 ? 0 : ((px - start.x) * dx + (py - start.y) * dy) / lengthSquared
+                blendPixel(x: x, y: y, srcColor: Self.gradientColor(stops, at: min(max(t, 0), 1)), srcAlpha: alpha)
+            }
+        }
+    }
+
+    /// The color of a sorted-by-location gradient at `t` (0 to 1), interpolated between the two surrounding stops.
+    private static func gradientColor(_ stops: [CGGradientStop], at t: Double) -> CGColor {
+        let sorted = stops.sorted { $0.location < $1.location }
+        guard let first = sorted.first, let last = sorted.last else { return CGColor(red: 0, green: 0, blue: 0, alpha: 0) }
+        if t <= first.location { return first.color }
+        if t >= last.location { return last.color }
+        for (a, b) in zip(sorted, sorted.dropFirst()) where t >= a.location && t <= b.location {
+            let span = b.location - a.location
+            let f = span == 0 ? 0 : (t - a.location) / span
+            return CGColor(
+                red: a.color.red + (b.color.red - a.color.red) * f,
+                green: a.color.green + (b.color.green - a.color.green) * f,
+                blue: a.color.blue + (b.color.blue - a.color.blue) * f,
+                alpha: a.color.alpha + (b.color.alpha - a.color.alpha) * f
+            )
+        }
+        return last.color
     }
 
     private func fillRect(_ rect: CGRect, color: CGColor, alpha: Double) {
