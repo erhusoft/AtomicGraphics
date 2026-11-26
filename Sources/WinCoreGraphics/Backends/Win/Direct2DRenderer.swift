@@ -183,6 +183,10 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 // Not drawn on Direct2D yet: it needs an ID2D1LinearGradientBrush wrapper in CDirect2D. Unverified on Windows.
                 break
 
+            case .beginBlendLayer, .endBlendLayer:
+                // Blend layers are not sent to Direct2D yet (it needs D2D1_BLEND_MODE with layers). Unverified on Windows.
+                break
+
             case .beginBlur, .endBlur:
                 // Blur layers are not sent to Direct2D yet (it needs an ID2D1Effect such as Gaussian blur). Unverified on Windows.
                 break

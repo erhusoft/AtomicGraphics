@@ -77,6 +77,16 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.endBlur)
     }
 
+    /// Starts a blend layer composited with `mode`; the matching `endBlendLayer` composites it.
+    public func beginBlendLayer(_ mode: DrawingBlendMode) {
+        drawingCommands.append(.beginBlendLayer(mode))
+    }
+
+    /// Ends the blend layer started by the last unmatched `beginBlendLayer`.
+    public func endBlendLayer() {
+        drawingCommands.append(.endBlendLayer)
+    }
+
     public func fillLinearGradient(in rect: CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
         drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
     }
@@ -122,6 +132,10 @@ public final class CGContext: @unchecked Sendable {
         case beginBlur(radius: Double)
         /// Blurs the layer started by the matching `beginBlur` and composites it over what was drawn before.
         case endBlur
+        /// Starts a layer composited with `mode` over what is beneath it when the matching `endBlendLayer` runs.
+        case beginBlendLayer(DrawingBlendMode)
+        /// Composites the layer started by the last unmatched `beginBlendLayer`.
+        case endBlendLayer
     }
 
     public private(set) var drawingCommands: [DrawingCommand] = []

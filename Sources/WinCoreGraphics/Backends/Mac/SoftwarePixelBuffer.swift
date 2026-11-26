@@ -22,6 +22,8 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     private var clip = ClipState()
     /// Each open blur layer: the pixels that were drawn before its `beginBlur`, and its radius.
     private var blurStack: [(saved: [UInt32], radius: Double)] = []
+    /// Each open blend layer: the pixels drawn before its `beginBlendLayer`, and its blend mode.
+    private var blendStack: [(saved: [UInt32], mode: DrawingBlendMode)] = []
 
     /// The overlap of two rectangles; empty when they do not overlap.
     private static func intersection(_ a: CGRect, _ b: CGRect) -> CGRect {
@@ -132,6 +134,14 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 let layer = pixels
                 pixels = frame.saved
                 compositeBlurred(layer, radius: frame.radius)
+            case .beginBlendLayer(let mode):
+                blendStack.append((saved: pixels, mode: mode))
+                pixels = [UInt32](repeating: 0, count: width * height)
+            case .endBlendLayer:
+                guard let frame = blendStack.popLast() else { break }
+                let layer = pixels
+                pixels = frame.saved
+                compositeBlended(layer, mode: frame.mode)
             case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
                 fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
             case .fillEllipse(let rect, let color, let alpha):
@@ -254,6 +264,92 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             let rI = UInt32(max(0, min(255, outRed)))
             let gI = UInt32(max(0, min(255, outGreen)))
             let bI = UInt32(max(0, min(255, outBlue)))
+            pixels[index] = (aI << 24) | (rI << 16) | (gI << 8) | bI
+        }
+    }
+
+    /// Composites a layer over the current pixels with a blend mode, per the W3C compositing spec. Pixels are
+    /// non-premultiplied ARGB; the Porter-Duff and additive modes work on premultiplied channels.
+    private func compositeBlended(_ layer: [UInt32], mode: DrawingBlendMode) {
+        for index in 0..<(width * height) {
+            let src = layer[index]
+            let alphaS = Double((src >> 24) & 0xFF) / 255.0
+            guard alphaS > 0.0005 else { continue }
+            let srcRGB = (
+                Double((src >> 16) & 0xFF) / 255.0,
+                Double((src >> 8) & 0xFF) / 255.0,
+                Double(src & 0xFF) / 255.0
+            )
+
+            let dst = pixels[index]
+            let alphaB = Double((dst >> 24) & 0xFF) / 255.0
+            let dstRGB = (
+                Double((dst >> 16) & 0xFF) / 255.0,
+                Double((dst >> 8) & 0xFF) / 255.0,
+                Double(dst & 0xFF) / 255.0
+            )
+
+            var outAlpha: Double
+            var outRGB: (Double, Double, Double)
+            switch mode {
+            case .sourceAtop, .destinationOver, .destinationOut, .plusLighter, .plusDarker:
+                // Premultiplied channels: source colour times its alpha, and backdrop colour times its alpha.
+                let sP = (srcRGB.0 * alphaS, srcRGB.1 * alphaS, srcRGB.2 * alphaS)
+                let bP = (dstRGB.0 * alphaB, dstRGB.1 * alphaB, dstRGB.2 * alphaB)
+                let channel: (Double, Double) -> Double
+                switch mode {
+                case .sourceAtop:
+                    outAlpha = alphaB
+                    channel = { s, b in s * alphaB + b * (1 - alphaS) }
+                case .destinationOver:
+                    outAlpha = alphaB + alphaS * (1 - alphaB)
+                    channel = { s, b in b + s * (1 - alphaB) }
+                case .destinationOut:
+                    outAlpha = alphaB * (1 - alphaS)
+                    channel = { _, b in b * (1 - alphaS) }
+                case .plusLighter:
+                    outAlpha = min(1, alphaS + alphaB)
+                    channel = { s, b in min(1, s + b) }
+                default:
+                    outAlpha = max(0, alphaS + alphaB - 1)
+                    channel = { s, b in max(0, s + b - 1) }
+                }
+                guard outAlpha > 0 else { pixels[index] = 0; continue }
+                outRGB = (
+                    min(1, max(0, channel(sP.0, bP.0) / outAlpha)),
+                    min(1, max(0, channel(sP.1, bP.1) / outAlpha)),
+                    min(1, max(0, channel(sP.2, bP.2) / outAlpha))
+                )
+            default:
+                outAlpha = alphaS + alphaB - alphaS * alphaB
+                guard outAlpha > 0 else { continue }
+                let blended: (Double, Double, Double)
+                switch mode {
+                case .hue, .saturation, .color, .luminosity:
+                    blended = BlendFormulas.nonSeparable(mode, backdrop: dstRGB, source: srcRGB)
+                default:
+                    blended = (
+                        BlendFormulas.separable(mode, backdrop: dstRGB.0, source: srcRGB.0),
+                        BlendFormulas.separable(mode, backdrop: dstRGB.1, source: srcRGB.1),
+                        BlendFormulas.separable(mode, backdrop: dstRGB.2, source: srcRGB.2)
+                    )
+                }
+                let weightS = alphaS / outAlpha
+                func mix(_ cb: Double, _ cs: Double, _ b: Double) -> Double {
+                    let value = (1 - weightS) * cb + weightS * ((1 - alphaB) * cs + alphaB * b)
+                    return min(1, max(0, value))
+                }
+                outRGB = (
+                    mix(dstRGB.0, srcRGB.0, blended.0),
+                    mix(dstRGB.1, srcRGB.1, blended.1),
+                    mix(dstRGB.2, srcRGB.2, blended.2)
+                )
+            }
+
+            let aI = UInt32(max(0, min(255, outAlpha * 255)))
+            let rI = UInt32(max(0, min(255, outRGB.0 * 255)))
+            let gI = UInt32(max(0, min(255, outRGB.1 * 255)))
+            let bI = UInt32(max(0, min(255, outRGB.2 * 255)))
             pixels[index] = (aI << 24) | (rI << 16) | (gI << 8) | bI
         }
     }
