@@ -144,6 +144,11 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 compositeBlended(layer, mode: frame.mode)
             case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
                 fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
+            case .fillRadialGradient(let rect, let center, let startRadius, let endRadius, let stops, let alpha):
+                fillRadialGradient(
+                    sr(rect), center: sp(center), startRadius: startRadius * s, endRadius: endRadius * s,
+                    stops: stops, alpha: alpha
+                )
             case .fillEllipse(let rect, let color, let alpha):
                 fillEllipse(sr(rect), color: color, alpha: alpha)
             case .strokeEllipse(let rect, let color, let lineWidth, let alpha):
@@ -379,6 +384,33 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             }
         }
         values = vertical
+    }
+
+    /// Paints each pixel of `rect` with the gradient colour at its distance from `center`: the first stop at
+    /// `startRadius`, the last at `endRadius`, and the last stop beyond. Pixels are sampled at their centres.
+    private func fillRadialGradient(
+        _ rect: CGRect,
+        center: CGPoint,
+        startRadius: Double,
+        endRadius: Double,
+        stops: [CGGradientStop],
+        alpha: Double
+    ) {
+        let minX = max(0, Int(rect.minX))
+        let maxX = min(width, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(rect.minY))
+        let maxY = min(height, Int(ceil(rect.maxY)))
+        guard minX < maxX && minY < maxY, !stops.isEmpty else { return }
+        let span = endRadius - startRadius
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let dx = Double(x) + 0.5 - center.x
+                let dy = Double(y) + 0.5 - center.y
+                let distance = (dx * dx + dy * dy).squareRoot()
+                let t = span > 0 ? (distance - startRadius) / span : (distance >= endRadius ? 1 : 0)
+                blendPixel(x: x, y: y, srcColor: Self.gradientColor(stops, at: min(max(t, 0), 1)), srcAlpha: alpha)
+            }
+        }
     }
 
     /// Paints each pixel of `rect` with the gradient color at its projection onto the `start`-`end` axis.
