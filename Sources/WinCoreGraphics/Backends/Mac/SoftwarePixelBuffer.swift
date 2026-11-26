@@ -144,6 +144,11 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 compositeBlended(layer, mode: frame.mode)
             case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
                 fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
+            case .strokeLinearGradient(let polygons, let lineWidth, let start, let end, let stops, let alpha):
+                strokeLinearGradient(
+                    polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s,
+                    start: sp(start), end: sp(end), stops: stops, alpha: alpha
+                )
             case .fillRadialGradient(let rect, let center, let startRadius, let endRadius, let stops, let alpha):
                 fillRadialGradient(
                     sr(rect), center: sp(center), startRadius: startRadius * s, endRadius: endRadius * s,
@@ -394,6 +399,64 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             }
         }
         values = vertical
+    }
+
+    /// Paints the pixels within half of `lineWidth` of any polygon edge, with the gradient colour at the pixel's
+    /// projection onto the `start`-`end` axis.
+    private func strokeLinearGradient(
+        _ polygons: [[CGPoint]],
+        lineWidth: Double,
+        start: CGPoint,
+        end: CGPoint,
+        stops: [CGGradientStop],
+        alpha: Double
+    ) {
+        let half = lineWidth / 2
+        let points = polygons.flatMap { $0 }
+        guard let first = points.first, !stops.isEmpty else { return }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        let x0 = max(0, Int((minX - half).rounded(.down)))
+        let x1 = min(width, Int((maxX + half).rounded(.up)) + 1)
+        let y0 = max(0, Int((minY - half).rounded(.down)))
+        let y1 = min(height, Int((maxY + half).rounded(.up)) + 1)
+        guard x0 < x1 && y0 < y1 else { return }
+
+        let axisX = end.x - start.x
+        let axisY = end.y - start.y
+        let axisLength2 = axisX * axisX + axisY * axisY
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let px = Double(x) + 0.5
+                let py = Double(y) + 0.5
+                var nearest = Double.greatestFiniteMagnitude
+                for polygon in polygons where polygon.count > 1 {
+                    for index in 0..<(polygon.count - 1) {
+                        nearest = min(nearest, Self.distanceToSegment(px, py, polygon[index], polygon[index + 1]))
+                    }
+                }
+                guard nearest <= half else { continue }
+                let t = axisLength2 > 0
+                    ? ((px - start.x) * axisX + (py - start.y) * axisY) / axisLength2
+                    : 0
+                blendPixel(x: x, y: y, srcColor: Self.gradientColor(stops, at: min(max(t, 0), 1)), srcAlpha: alpha)
+            }
+        }
+    }
+
+    /// The distance from a point to a segment.
+    private static func distanceToSegment(_ px: Double, _ py: Double, _ a: CGPoint, _ b: CGPoint) -> Double {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let length2 = dx * dx + dy * dy
+        var t = length2 > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / length2 : 0
+        t = min(max(t, 0), 1)
+        let cx = a.x + t * dx - px
+        let cy = a.y + t * dy - py
+        return (cx * cx + cy * cy).squareRoot()
     }
 
     /// Paints each pixel of `rect` with the gradient colour at its distance from `center`: the first stop at

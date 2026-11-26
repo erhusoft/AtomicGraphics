@@ -91,6 +91,11 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
     }
 
+    /// Paints a linear gradient in the band of `lineWidth` around `polygons`.
+    public func strokeLinearGradient(polygons: [[CGPoint]], lineWidth: Double, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
+        drawingCommands.append(.strokeLinearGradient(polygons, lineWidth: lineWidth, start: start, end: end, stops: stops, alpha: alpha))
+    }
+
     /// Fills `rect` with a radial gradient around `center`, from `startRadius` (first stop) to `endRadius` (last stop).
     public func fillRadialGradient(in rect: CGRect, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop]) {
         drawingCommands.append(.fillRadialGradient(rect, center: center, startRadius: startRadius, endRadius: endRadius, stops: stops, alpha: alpha))
@@ -136,6 +141,8 @@ public final class CGContext: @unchecked Sendable {
         /// A radial gradient filling `rect`: colour runs from `startRadius` to `endRadius` around `center`, in the same
         /// coordinates as `rect`.
         case fillRadialGradient(CGRect, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop], alpha: Double)
+        /// A linear gradient painted in the band of `lineWidth` around the polygons (each polygon is a closed outline).
+        case strokeLinearGradient([[CGPoint]], lineWidth: Double, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double)
         /// Starts drawing into a transparent layer that is blurred by `radius` and composited at `endBlur`.
         case beginBlur(radius: Double)
         /// Blurs the layer started by the matching `beginBlur` and composites it over what was drawn before.
