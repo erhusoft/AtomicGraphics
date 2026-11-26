@@ -145,10 +145,21 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             case .fillLinearGradient(let rect, let start, let end, let stops, let alpha):
                 fillLinearGradient(sr(rect), start: sp(start), end: sp(end), stops: stops, alpha: alpha)
             case .strokeLinearGradient(let polygons, let lineWidth, let start, let end, let stops, let alpha):
-                strokeLinearGradient(
-                    polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s,
-                    start: sp(start), end: sp(end), stops: stops, alpha: alpha
-                )
+                let from = sp(start)
+                let axisX = sp(end).x - from.x
+                let axisY = sp(end).y - from.y
+                let axisLength2 = axisX * axisX + axisY * axisY
+                strokeBand(polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s, stops: stops, alpha: alpha) { px, py in
+                    axisLength2 > 0 ? ((px - from.x) * axisX + (py - from.y) * axisY) / axisLength2 : 0
+                }
+            case .strokeRadialGradient(let polygons, let lineWidth, let center, let startRadius, let endRadius, let stops, let alpha):
+                let centre = sp(center)
+                let span = (endRadius - startRadius) * s
+                let inner = startRadius * s
+                strokeBand(polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s, stops: stops, alpha: alpha) { px, py in
+                    let distance = ((px - centre.x) * (px - centre.x) + (py - centre.y) * (py - centre.y)).squareRoot()
+                    return span > 0 ? (distance - inner) / span : (distance >= inner + span ? 1 : 0)
+                }
             case .fillRadialGradient(let rect, let center, let startRadius, let endRadius, let stops, let alpha):
                 fillRadialGradient(
                     sr(rect), center: sp(center), startRadius: startRadius * s, endRadius: endRadius * s,
@@ -401,15 +412,14 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         values = vertical
     }
 
-    /// Paints the pixels within half of `lineWidth` of any polygon edge, with the gradient colour at the pixel's
-    /// projection onto the `start`-`end` axis.
-    private func strokeLinearGradient(
+    /// Paints the pixels within half of `lineWidth` of any polygon edge. `parameterAt` maps a pixel centre to the
+    /// gradient position (clamped to 0...1 here) and the colour is the gradient at that position.
+    private func strokeBand(
         _ polygons: [[CGPoint]],
         lineWidth: Double,
-        start: CGPoint,
-        end: CGPoint,
         stops: [CGGradientStop],
-        alpha: Double
+        alpha: Double,
+        parameterAt: (Double, Double) -> Double
     ) {
         let half = lineWidth / 2
         let points = polygons.flatMap { $0 }
@@ -425,9 +435,6 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let y1 = min(height, Int((maxY + half).rounded(.up)) + 1)
         guard x0 < x1 && y0 < y1 else { return }
 
-        let axisX = end.x - start.x
-        let axisY = end.y - start.y
-        let axisLength2 = axisX * axisX + axisY * axisY
         for y in y0..<y1 {
             for x in x0..<x1 {
                 let px = Double(x) + 0.5
@@ -439,9 +446,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                     }
                 }
                 guard nearest <= half else { continue }
-                let t = axisLength2 > 0
-                    ? ((px - start.x) * axisX + (py - start.y) * axisY) / axisLength2
-                    : 0
+                let t = parameterAt(px, py)
                 blendPixel(x: x, y: y, srcColor: Self.gradientColor(stops, at: min(max(t, 0), 1)), srcAlpha: alpha)
             }
         }
