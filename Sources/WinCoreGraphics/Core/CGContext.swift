@@ -106,6 +106,16 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.strokeLinearGradient(polygons, lineWidth: lineWidth, start: start, end: end, stops: stops, alpha: alpha))
     }
 
+    /// Paints an angular gradient in the band of `lineWidth` around `polygons`.
+    public func strokeAngularGradient(polygons: [[CGPoint]], lineWidth: Double, center: CGPoint, startAngle: Double, endAngle: Double, stops: [CGGradientStop]) {
+        drawingCommands.append(.strokeAngularGradient(polygons, lineWidth: lineWidth, center: center, startAngle: startAngle, endAngle: endAngle, stops: stops, alpha: alpha))
+    }
+
+    /// Paints an elliptical gradient in the band of `lineWidth` around `polygons`.
+    public func strokeEllipticalGradient(polygons: [[CGPoint]], lineWidth: Double, rect: CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop]) {
+        drawingCommands.append(.strokeEllipticalGradient(polygons, lineWidth: lineWidth, rect: rect, center: center, startFraction: startFraction, endFraction: endFraction, stops: stops, alpha: alpha))
+    }
+
     /// Paints a radial gradient in the band of `lineWidth` around `polygons`.
     public func strokeRadialGradient(polygons: [[CGPoint]], lineWidth: Double, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop]) {
         drawingCommands.append(.strokeRadialGradient(polygons, lineWidth: lineWidth, center: center, startRadius: startRadius, endRadius: endRadius, stops: stops, alpha: alpha))
@@ -164,6 +174,10 @@ public final class CGContext: @unchecked Sendable {
         case fillEllipticalGradient(CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop], alpha: Double)
         /// A linear gradient painted in the band of `lineWidth` around the polygons (each polygon is a closed outline).
         case strokeLinearGradient([[CGPoint]], lineWidth: Double, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double)
+        /// An angular gradient painted in the band of `lineWidth` around the polygons.
+        case strokeAngularGradient([[CGPoint]], lineWidth: Double, center: CGPoint, startAngle: Double, endAngle: Double, stops: [CGGradientStop], alpha: Double)
+        /// An elliptical gradient painted in the band of `lineWidth`; the fractions are of `rect`'s size.
+        case strokeEllipticalGradient([[CGPoint]], lineWidth: Double, rect: CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop], alpha: Double)
         /// A radial gradient painted in the band of `lineWidth` around the polygons.
         case strokeRadialGradient([[CGPoint]], lineWidth: Double, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop], alpha: Double)
         /// Starts drawing into a transparent layer that is blurred by `radius` and composited at `endBlur`.

@@ -180,7 +180,7 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 break
 
             case .fillLinearGradient, .fillRadialGradient, .strokeLinearGradient, .strokeRadialGradient,
-                 .fillAngularGradient, .fillEllipticalGradient:
+                 .fillAngularGradient, .fillEllipticalGradient, .strokeAngularGradient, .strokeEllipticalGradient:
                 // Not drawn on Direct2D yet: it needs an ID2D1LinearGradientBrush wrapper in CDirect2D. Unverified on Windows.
                 break
 

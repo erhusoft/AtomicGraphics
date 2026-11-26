@@ -152,6 +152,19 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 strokeBand(polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s, stops: stops, alpha: alpha) { px, py in
                     axisLength2 > 0 ? ((px - from.x) * axisX + (py - from.y) * axisY) / axisLength2 : 0
                 }
+            case .strokeAngularGradient(let polygons, let lineWidth, let center, let startAngle, let endAngle, let stops, let alpha):
+                let centre = sp(center)
+                let span = endAngle - startAngle
+                strokeBand(polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s, stops: stops, alpha: alpha) { px, py in
+                    Self.angularPosition(px, py, centre: centre, startAngle: startAngle, span: span)
+                }
+            case .strokeEllipticalGradient(let polygons, let lineWidth, let rect, let center, let startFraction, let endFraction, let stops, let alpha):
+                let centre = sp(center)
+                let size = sr(rect).size
+                let span = endFraction - startFraction
+                strokeBand(polygons.map { $0.map { sp($0) } }, lineWidth: lineWidth * s, stops: stops, alpha: alpha) { px, py in
+                    Self.ellipticalPosition(px, py, centre: centre, size: size, startFraction: startFraction, span: span)
+                }
             case .strokeRadialGradient(let polygons, let lineWidth, let center, let startRadius, let endRadius, let stops, let alpha):
                 let centre = sp(center)
                 let span = (endRadius - startRadius) * s
@@ -165,21 +178,14 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 let rectPixels = sr(rect)
                 let span = endAngle - startAngle
                 fillGradient(rectPixels, stops: stops, alpha: alpha) { px, py in
-                    var angle = atan2(py - centre.y, px - centre.x) - startAngle
-                    let turn = 2 * Double.pi
-                    angle = angle.truncatingRemainder(dividingBy: turn)
-                    if angle < 0 { angle += turn }
-                    return span > 0 ? angle / span : 0
+                    Self.angularPosition(px, py, centre: centre, startAngle: startAngle, span: span)
                 }
             case .fillEllipticalGradient(let rect, let center, let startFraction, let endFraction, let stops, let alpha):
                 let centre = sp(center)
                 let rectPixels = sr(rect)
                 let span = endFraction - startFraction
                 fillGradient(rectPixels, stops: stops, alpha: alpha) { px, py in
-                    let dx = (px - centre.x) / max(rectPixels.width, 1)
-                    let dy = (py - centre.y) / max(rectPixels.height, 1)
-                    let distance = (dx * dx + dy * dy).squareRoot()
-                    return span > 0 ? (distance - startFraction) / span : (distance >= endFraction ? 1 : 0)
+                    Self.ellipticalPosition(px, py, centre: centre, size: rectPixels.size, startFraction: startFraction, span: span)
                 }
             case .fillRadialGradient(let rect, let center, let startRadius, let endRadius, let stops, let alpha):
                 fillRadialGradient(
@@ -471,6 +477,27 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 blendPixel(x: x, y: y, srcColor: Self.gradientColor(stops, at: min(max(t, 0), 1)), srcAlpha: alpha)
             }
         }
+    }
+
+    /// The gradient position of a pixel centre for an angular gradient: the clockwise angle from the positive x axis,
+    /// measured from `startAngle` and divided by the span of the gradient, wrapped into one turn.
+    private static func angularPosition(_ px: Double, _ py: Double, centre: CGPoint, startAngle: Double, span: Double) -> Double {
+        let turn = 2 * Double.pi
+        var angle = atan2(py - centre.y, px - centre.x) - startAngle
+        angle = angle.truncatingRemainder(dividingBy: turn)
+        if angle < 0 { angle += turn }
+        return span > 0 ? angle / span : 0
+    }
+
+    /// The gradient position of a pixel centre for an elliptical gradient: its distance from the centre as a fraction of
+    /// the size, measured from `startFraction` and divided by the span of the gradient.
+    private static func ellipticalPosition(
+        _ px: Double, _ py: Double, centre: CGPoint, size: CGSize, startFraction: Double, span: Double
+    ) -> Double {
+        let dx = (px - centre.x) / max(size.width, 1)
+        let dy = (py - centre.y) / max(size.height, 1)
+        let distance = (dx * dx + dy * dy).squareRoot()
+        return span > 0 ? (distance - startFraction) / span : (distance >= startFraction + span ? 1 : 0)
     }
 
     /// The distance from a point to a segment.
