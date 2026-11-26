@@ -249,7 +249,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
 
         for index in 0..<count {
             let alpha = min(1, max(0, premultipliedAlpha[index]))
-            guard alpha > 0.0005 else { continue }
+            guard alpha > 0.0005, clipAllows(x: index % width, y: index / width) else { continue }
             let srcRed = min(1, max(0, premultipliedRed[index] / premultipliedAlpha[index]))
             let srcGreen = min(1, max(0, premultipliedGreen[index] / premultipliedAlpha[index]))
             let srcBlue = min(1, max(0, premultipliedBlue[index] / premultipliedAlpha[index]))
@@ -273,13 +273,23 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         }
     }
 
+    /// Whether the active clip lets a pixel be painted. Layers are composited under the clip active when they end, so a
+    /// blurred or blended layer does not spread past it.
+    private func clipAllows(x: Int, y: Int) -> Bool {
+        let px = Double(x) + 0.5
+        let py = Double(y) + 0.5
+        if let bounds = clip.bounds, !Self.contains(bounds, x: px, y: py) { return false }
+        for polygons in clip.polygonClips where !Self.containsEvenOdd(polygons, x: px, y: py) { return false }
+        return true
+    }
+
     /// Composites a layer over the current pixels with a blend mode, per the W3C compositing spec. Pixels are
     /// non-premultiplied ARGB; the Porter-Duff and additive modes work on premultiplied channels.
     private func compositeBlended(_ layer: [UInt32], mode: DrawingBlendMode) {
         for index in 0..<(width * height) {
             let src = layer[index]
             let alphaS = Double((src >> 24) & 0xFF) / 255.0
-            guard alphaS > 0.0005 else { continue }
+            guard alphaS > 0.0005, clipAllows(x: index % width, y: index / width) else { continue }
             let srcRGB = (
                 Double((src >> 16) & 0xFF) / 255.0,
                 Double((src >> 8) & 0xFF) / 255.0,
