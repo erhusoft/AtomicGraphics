@@ -179,7 +179,8 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 // Clip commands are not sent to Direct2D yet. Unverified on Windows.
                 break
 
-            case .fillLinearGradient, .fillRadialGradient, .strokeLinearGradient, .strokeRadialGradient:
+            case .fillLinearGradient, .fillRadialGradient, .strokeLinearGradient, .strokeRadialGradient,
+                 .fillAngularGradient, .fillEllipticalGradient:
                 // Not drawn on Direct2D yet: it needs an ID2D1LinearGradientBrush wrapper in CDirect2D. Unverified on Windows.
                 break
 

@@ -91,6 +91,16 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
     }
 
+    /// Fills `rect` with an angular gradient around `center`.
+    public func fillAngularGradient(in rect: CGRect, center: CGPoint, startAngle: Double, endAngle: Double, stops: [CGGradientStop]) {
+        drawingCommands.append(.fillAngularGradient(rect, center: center, startAngle: startAngle, endAngle: endAngle, stops: stops, alpha: alpha))
+    }
+
+    /// Fills `rect` with an elliptical gradient around `center`.
+    public func fillEllipticalGradient(in rect: CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop]) {
+        drawingCommands.append(.fillEllipticalGradient(rect, center: center, startFraction: startFraction, endFraction: endFraction, stops: stops, alpha: alpha))
+    }
+
     /// Paints a linear gradient in the band of `lineWidth` around `polygons`.
     public func strokeLinearGradient(polygons: [[CGPoint]], lineWidth: Double, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
         drawingCommands.append(.strokeLinearGradient(polygons, lineWidth: lineWidth, start: start, end: end, stops: stops, alpha: alpha))
@@ -146,6 +156,12 @@ public final class CGContext: @unchecked Sendable {
         /// A radial gradient filling `rect`: colour runs from `startRadius` to `endRadius` around `center`, in the same
         /// coordinates as `rect`.
         case fillRadialGradient(CGRect, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop], alpha: Double)
+        /// An angular gradient filling `rect`: colour turns clockwise around `center`, from `startAngle` to `endAngle`
+        /// (radians, zero on the positive x axis).
+        case fillAngularGradient(CGRect, center: CGPoint, startAngle: Double, endAngle: Double, stops: [CGGradientStop], alpha: Double)
+        /// An elliptical gradient filling `rect`: the distance from `center`, as a fraction of the rect's size, runs from
+        /// `startFraction` to `endFraction`.
+        case fillEllipticalGradient(CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop], alpha: Double)
         /// A linear gradient painted in the band of `lineWidth` around the polygons (each polygon is a closed outline).
         case strokeLinearGradient([[CGPoint]], lineWidth: Double, start: CGPoint, end: CGPoint, stops: [CGGradientStop], alpha: Double)
         /// A radial gradient painted in the band of `lineWidth` around the polygons.

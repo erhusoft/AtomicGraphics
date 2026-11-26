@@ -160,6 +160,27 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                     let distance = ((px - centre.x) * (px - centre.x) + (py - centre.y) * (py - centre.y)).squareRoot()
                     return span > 0 ? (distance - inner) / span : (distance >= inner + span ? 1 : 0)
                 }
+            case .fillAngularGradient(let rect, let center, let startAngle, let endAngle, let stops, let alpha):
+                let centre = sp(center)
+                let rectPixels = sr(rect)
+                let span = endAngle - startAngle
+                fillGradient(rectPixels, stops: stops, alpha: alpha) { px, py in
+                    var angle = atan2(py - centre.y, px - centre.x) - startAngle
+                    let turn = 2 * Double.pi
+                    angle = angle.truncatingRemainder(dividingBy: turn)
+                    if angle < 0 { angle += turn }
+                    return span > 0 ? angle / span : 0
+                }
+            case .fillEllipticalGradient(let rect, let center, let startFraction, let endFraction, let stops, let alpha):
+                let centre = sp(center)
+                let rectPixels = sr(rect)
+                let span = endFraction - startFraction
+                fillGradient(rectPixels, stops: stops, alpha: alpha) { px, py in
+                    let dx = (px - centre.x) / max(rectPixels.width, 1)
+                    let dy = (py - centre.y) / max(rectPixels.height, 1)
+                    let distance = (dx * dx + dy * dy).squareRoot()
+                    return span > 0 ? (distance - startFraction) / span : (distance >= endFraction ? 1 : 0)
+                }
             case .fillRadialGradient(let rect, let center, let startRadius, let endRadius, let stops, let alpha):
                 fillRadialGradient(
                     sr(rect), center: sp(center), startRadius: startRadius * s, endRadius: endRadius * s,
@@ -462,6 +483,27 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let cx = a.x + t * dx - px
         let cy = a.y + t * dy - py
         return (cx * cx + cy * cy).squareRoot()
+    }
+
+    /// Paints each pixel of `rect` with the gradient colour at the position `parameterAt` gives for its centre. The
+    /// position is clamped to 0...1, so the first stop covers the start and the last stop covers the rest.
+    private func fillGradient(
+        _ rect: CGRect,
+        stops: [CGGradientStop],
+        alpha: Double,
+        parameterAt: (Double, Double) -> Double
+    ) {
+        let minX = max(0, Int(rect.minX))
+        let maxX = min(width, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(rect.minY))
+        let maxY = min(height, Int(ceil(rect.maxY)))
+        guard minX < maxX && minY < maxY, !stops.isEmpty else { return }
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let t = parameterAt(Double(x) + 0.5, Double(y) + 0.5)
+                blendPixel(x: x, y: y, srcColor: Self.gradientColor(stops, at: min(max(t, 0), 1)), srcAlpha: alpha)
+            }
+        }
     }
 
     /// Paints each pixel of `rect` with the gradient colour at its distance from `center`: the first stop at
