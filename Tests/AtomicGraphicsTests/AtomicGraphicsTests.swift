@@ -1,8 +1,8 @@
 import Testing
-import WinCoreGraphics
+import AtomicGraphics
 
-@Suite("WinCoreGraphicsTests")
-struct WinCoreGraphicsTests {
+@Suite("AtomicGraphicsTests")
+struct AtomicGraphicsTests {
 
     @Test
     func testGeometryInitialization() {

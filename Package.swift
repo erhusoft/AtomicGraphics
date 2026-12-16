@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "WinCoreGraphics",
+    name: "AtomicGraphics",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "WinCoreGraphics", targets: ["WinCoreGraphics"]),
+        .library(name: "AtomicGraphics", targets: ["AtomicGraphics"]),
         .library(name: "CDirect2D", targets: ["CDirect2D"]),
     ],
     targets: [
@@ -26,7 +26,7 @@ let package = Package(
             ]
         ),
         .target(
-            name: "WinCoreGraphics",
+            name: "AtomicGraphics",
             dependencies: ["CDirect2D"],
             swiftSettings: [
                 .define("STANDALONE"),
@@ -35,13 +35,13 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "WinCoreGraphicsTests",
-            dependencies: ["WinCoreGraphics"]
+            name: "AtomicGraphicsTests",
+            dependencies: ["AtomicGraphics"]
         ),
         .testTarget(
-            name: "WinCoreGraphicsNativeMacTests",
-            dependencies: ["WinCoreGraphics"],
-            path: "Tests/WinCoreGraphicsNativeMacTests"
+            name: "AtomicGraphicsNativeMacTests",
+            dependencies: ["AtomicGraphics"],
+            path: "Tests/AtomicGraphicsNativeMacTests"
         ),
     ]
 )

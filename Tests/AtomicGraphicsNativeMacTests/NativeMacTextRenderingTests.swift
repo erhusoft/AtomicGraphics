@@ -1,11 +1,11 @@
 #if canImport(AppKit)
 import Testing
-import WinCoreGraphics
+import AtomicGraphics
 
 /// Native text rendering check for macOS only: it depends on the AppKit system font. It is kept out of the headless
-/// suite (`WinCoreGraphicsTests`), which does not depend on any native framework.
-@Suite("WinCoreGraphicsNativeMac")
-struct WinCoreGraphicsNativeMacTests {
+/// suite (`AtomicGraphicsTests`), which does not depend on any native framework.
+@Suite("AtomicGraphicsNativeMac")
+struct AtomicGraphicsNativeMacTests {
     @Test
     func testNativeTextRenderingUsesDistinctGlyphs() {
         func render(_ text: String) -> [UInt32] {

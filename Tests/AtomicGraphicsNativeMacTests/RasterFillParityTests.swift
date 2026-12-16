@@ -1,7 +1,7 @@
 #if canImport(CoreGraphics) && canImport(AppKit)
 import Testing
 import CoreGraphics
-import WinCoreGraphics
+import AtomicGraphics
 
 /// Pixel parity between the software rasterizer and native Core Graphics for an axis-aligned filled rectangle on macOS.
 ///
@@ -15,9 +15,9 @@ struct RasterFillParityTests {
     private let tolerance = 1
 
     /// Pixels of the software rasterizer, as (alpha, red, green, blue) per pixel, top row first.
-    private func softwarePixels(_ command: WinCoreGraphics.CGContext.DrawingCommand) -> [UInt8] {
+    private func softwarePixels(_ command: AtomicGraphics.CGContext.DrawingCommand) -> [UInt8] {
         let target = SoftwarePixelBufferRenderTarget(width: width, height: height)
-        target.clear(color: WinCoreGraphics.CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        target.clear(color: AtomicGraphics.CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         target.beginDraw()
         target.execute(commands: [command])
         _ = target.endDraw()
@@ -62,8 +62,8 @@ struct RasterFillParityTests {
 
     @Test func filledRectangleMatchesNativeCoreGraphicsWithinTolerance() {
         let software = softwarePixels(.fillRect(
-            WinCoreGraphics.CGRect(x: 2, y: 2, width: 10, height: 10),
-            WinCoreGraphics.CGColor(red: 1, green: 0, blue: 0, alpha: 1),
+            AtomicGraphics.CGRect(x: 2, y: 2, width: 10, height: 10),
+            AtomicGraphics.CGColor(red: 1, green: 0, blue: 0, alpha: 1),
             1.0
         ))
         let native = nativePixels(x: 2, y: 2, rectWidth: 10, rectHeight: 10)

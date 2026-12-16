@@ -1,5 +1,5 @@
 import Testing
-import WinCoreGraphics
+import AtomicGraphics
 
 @Suite("StrokeAngularEllipticalRaster")
 struct StrokeAngularEllipticalRasterTests {
