@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "AtomicGraphics",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "AtomicGraphics", targets: ["AtomicGraphics"]),
         .library(name: "CDirect2D", targets: ["CDirect2D"]),
