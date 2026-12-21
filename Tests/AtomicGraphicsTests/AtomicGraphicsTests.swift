@@ -33,7 +33,7 @@ struct AtomicGraphicsTests {
         target.executeCommands()
         #else
         let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: 800, height: 600), renderTarget: target)
-        ctx.setFillColor(.red)
+        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0))
         ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
         ctx.flush()
         #endif

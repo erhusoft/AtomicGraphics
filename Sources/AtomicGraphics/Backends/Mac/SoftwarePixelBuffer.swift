@@ -728,7 +728,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
 
     private func fillPath(_ path: CGPath, color: CGColor, alpha: Double) {
         guard scale.isFinite, scale > 0 else { return }
-        let subpaths = flattenedSubpaths(path).map { points in
+        let subpaths = path.flattenedSubpaths().map { points in
             points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
         }
         let allPoints = subpaths.flatMap { $0 }
@@ -774,7 +774,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
 
     private func strokePath(_ path: CGPath, color: CGColor, lineWidth: Double, alpha: Double) {
         guard scale.isFinite, scale > 0, lineWidth.isFinite, lineWidth > 0 else { return }
-        let subpaths = flattenedSubpaths(path).map { points in
+        let subpaths = path.flattenedSubpaths().map { points in
             points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
         }
         guard subpaths.flatMap({ $0 }).allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
@@ -789,73 +789,6 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
                 )
             }
         }
-    }
-
-    private func flattenedSubpaths(_ path: CGPath) -> [[CGPoint]] {
-        let curveSteps = 12
-        var subpaths: [[CGPoint]] = []
-        var points: [CGPoint] = []
-        var currentPoint: CGPoint?
-        var startPoint: CGPoint?
-
-        for element in path.elements {
-            switch element {
-            case .moveToPoint(let point):
-                if !points.isEmpty {
-                    subpaths.append(points)
-                }
-                points = [point]
-                currentPoint = point
-                startPoint = point
-            case .addLineToPoint(let point):
-                guard currentPoint != nil else { continue }
-                points.append(point)
-                currentPoint = point
-            case .addQuadCurveToPoint(let control, let point):
-                guard let start = currentPoint else { continue }
-                for step in 1...curveSteps {
-                    let t = Double(step) / Double(curveSteps)
-                    let inverse = 1 - t
-                    points.append(CGPoint(
-                        x: inverse * inverse * start.x + 2 * inverse * t * control.x + t * t * point.x,
-                        y: inverse * inverse * start.y + 2 * inverse * t * control.y + t * t * point.y
-                    ))
-                }
-                currentPoint = point
-            case .addCurveToPoint(let control1, let control2, let point):
-                guard let start = currentPoint else { continue }
-                for step in 1...curveSteps {
-                    let t = Double(step) / Double(curveSteps)
-                    let inverse = 1 - t
-                    points.append(CGPoint(
-                        x: inverse * inverse * inverse * start.x
-                            + 3 * inverse * inverse * t * control1.x
-                            + 3 * inverse * t * t * control2.x
-                            + t * t * t * point.x,
-                        y: inverse * inverse * inverse * start.y
-                            + 3 * inverse * inverse * t * control1.y
-                            + 3 * inverse * t * t * control2.y
-                            + t * t * t * point.y
-                    ))
-                }
-                currentPoint = point
-            case .closeSubpath:
-                if let startPoint, points.last != startPoint {
-                    points.append(startPoint)
-                }
-                if !points.isEmpty {
-                    subpaths.append(points)
-                }
-                points = []
-                currentPoint = nil
-                startPoint = nil
-            }
-        }
-
-        if !points.isEmpty {
-            subpaths.append(points)
-        }
-        return subpaths
     }
 
     private func strokeSegment(

@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "AtomicGraphics", targets: ["AtomicGraphics"]),
+        .library(name: "AtomicGraphicsCompatibility", targets: ["AtomicGraphicsCompatibility"]),
         .library(name: "CDirect2D", targets: ["CDirect2D"]),
     ],
     targets: [
@@ -33,6 +34,10 @@ let package = Package(
                 // The software rasterizer is pixel-bound: keep it optimized even in debug builds.
                 .unsafeFlags(["-O"], .when(platforms: [.macOS], configuration: .debug))
             ]
+        ),
+        .target(
+            name: "AtomicGraphicsCompatibility",
+            dependencies: ["AtomicGraphics"]
         ),
         .testTarget(
             name: "AtomicGraphicsTests",

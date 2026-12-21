@@ -12,6 +12,23 @@ public struct CGPoint: Equatable, Hashable, Sendable {
     }
 
     public static let zero = CGPoint(x: 0, y: 0)
+
+    /// The horizontal and vertical displacement from another point.
+    public func translation(from origin: CGPoint) -> CGSize {
+        CGSize(width: x - origin.x, height: y - origin.y)
+    }
+
+    /// The squared distance between this point and another point.
+    public func squaredDistance(to other: CGPoint) -> Double {
+        let delta = translation(from: other)
+        return delta.width * delta.width + delta.height * delta.height
+    }
+
+    /// Returns the point after applying an affine transform.
+    public func applying(_ transform: CGAffineTransform) -> CGPoint {
+        CGPoint(x: transform.a * x + transform.c * y + transform.tx,
+                y: transform.b * x + transform.d * y + transform.ty)
+    }
 }
 
 public struct CGSize: Equatable, Hashable, Sendable {
@@ -62,6 +79,20 @@ public struct CGRect: Equatable, Hashable, Sendable {
     public var width: Double { size.width }
     public var height: Double { size.height }
 
+    /// The square centered within this rectangle with a side equal to its shorter dimension.
+    public var centeredSquare: CGRect {
+        let side = min(size.width, size.height)
+        return CGRect(x: origin.x + (size.width - side) / 2,
+                      y: origin.y + (size.height - side) / 2,
+                      width: side, height: side)
+    }
+
+    /// Moves the origin by the insets and clamps each resulting dimension to zero.
+    public func insetBy(dx: Double, dy: Double) -> CGRect {
+        CGRect(x: origin.x + dx, y: origin.y + dy,
+               width: max(0, size.width - 2 * dx), height: max(0, size.height - 2 * dy))
+    }
+
     public func contains(_ point: CGPoint) -> Bool {
         point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY
     }
@@ -98,6 +129,26 @@ public struct CGAffineTransform: Equatable, Hashable, Sendable {
         let cosA = cos(angle)
         let sinA = sin(angle)
         self.init(a: cosA, b: sinA, c: -sinA, d: cosA, tx: 0, ty: 0)
+    }
+
+    /// Applies a translation in the transform's local coordinates.
+    public func translatedBy(x: Double, y: Double) -> CGAffineTransform {
+        CGAffineTransform(a: a, b: b, c: c, d: d,
+                          tx: tx + a * x + c * y, ty: ty + b * x + d * y)
+    }
+
+    /// Applies a scale in the transform's local coordinates.
+    public func scaledBy(x: Double, y: Double) -> CGAffineTransform {
+        CGAffineTransform(a: a * x, b: b * x, c: c * y, d: d * y, tx: tx, ty: ty)
+    }
+
+    /// Applies a rotation in radians in the transform's local coordinates.
+    public func rotated(by angle: Double) -> CGAffineTransform {
+        let cosine = cos(angle)
+        let sine = sin(angle)
+        return CGAffineTransform(a: a * cosine + c * sine, b: b * cosine + d * sine,
+                                 c: c * cosine - a * sine, d: d * cosine - b * sine,
+                                 tx: tx, ty: ty)
     }
 
     public func concatenating(_ t2: CGAffineTransform) -> CGAffineTransform {
