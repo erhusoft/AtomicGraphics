@@ -1,5 +1,26 @@
 import Testing
 import AtomicGraphics
+#if os(Windows)
+import WinSDK
+#endif
+
+/// Gives a window to draw in: Direct2D asks for a real one, and the stub of the other platforms takes any pointer.
+private func withTestWindow(_ body: (UnsafeMutableRawPointer) -> Void) {
+    #if os(Windows)
+    let window = "STATIC".withCString(encodedAs: UTF16.self) {
+        CreateWindowExW(0, $0, nil, 0, 0, 0, 800, 600, nil, nil, GetModuleHandleW(nil), nil)
+    }
+    guard let window else {
+        Issue.record("Failed to create a window")
+        return
+    }
+    defer { DestroyWindow(window) }
+    body(UnsafeMutableRawPointer(window))
+    #else
+    var dummy = 1234
+    withUnsafeMutablePointer(to: &dummy) { body(UnsafeMutableRawPointer($0)) }
+    #endif
+}
 
 @Suite("AtomicGraphicsTests")
 struct AtomicGraphicsTests {
@@ -49,9 +70,7 @@ struct AtomicGraphicsTests {
 
     @Test
     func testDirect2DNativeRenderTargetLifecycle() {
-        var dummyHwnd: Int = 1234
-        withUnsafeMutablePointer(to: &dummyHwnd) { ptr in
-            let dummyPtr = UnsafeMutableRawPointer(ptr)
+        withTestWindow { dummyPtr in
             let nativeTarget = D2DNativeRenderTarget(hwnd: dummyPtr, size: CGSize(width: 640, height: 480))
             #expect(nativeTarget != nil)
 
@@ -85,9 +104,7 @@ struct AtomicGraphicsTests {
 
     @Test
     func testDirect2DNativeRenderTargetPathGeometryAndShapes() {
-        var dummyHwnd: Int = 5678
-        withUnsafeMutablePointer(to: &dummyHwnd) { ptr in
-            let dummyPtr = UnsafeMutableRawPointer(ptr)
+        withTestWindow { dummyPtr in
             guard let target = D2DNativeRenderTarget(hwnd: dummyPtr, size: CGSize(width: 800, height: 600)) else {
                 Issue.record("Failed to create D2DNativeRenderTarget")
                 return

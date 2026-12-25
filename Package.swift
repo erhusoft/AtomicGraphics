@@ -1,6 +1,21 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Direct2D is only on Windows, where it does what CoreGraphics does on the Mac.
+#if os(Windows)
+let platformTargets: [Target] = [
+    .target(
+        name: "CDirect2DCanvas",
+        cxxSettings: [.unsafeFlags(["-O2", "-std=c++17"])],
+        linkerSettings: ["d2d1", "d3d11", "dxgi", "dxguid", "dwrite", "ole32", "windowscodecs"].map { .linkedLibrary($0) }
+    ),
+]
+let platformDependencies: [Target.Dependency] = ["CDirect2DCanvas"]
+#else
+let platformTargets: [Target] = []
+let platformDependencies: [Target.Dependency] = []
+#endif
+
 let package = Package(
     name: "AtomicGraphics",
     platforms: [.macOS(.v15)],
@@ -28,7 +43,7 @@ let package = Package(
         ),
         .target(
             name: "AtomicGraphics",
-            dependencies: ["CDirect2D"],
+            dependencies: ["CDirect2D"] + platformDependencies,
             swiftSettings: [
                 .define("STANDALONE"),
                 // The software rasterizer is pixel-bound: keep it optimized even in debug builds.
@@ -48,5 +63,5 @@ let package = Package(
             dependencies: ["AtomicGraphics"],
             path: "Tests/AtomicGraphicsNativeMacTests"
         ),
-    ]
+    ] + platformTargets
 )

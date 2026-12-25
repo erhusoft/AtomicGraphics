@@ -19,12 +19,16 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 
         let d2dSize = D2DSize(width: size.width, height: size.height)
         guard let rt = D2DRenderTargetCreateHwnd(fact, hwnd, d2dSize) else {
-            D2DFactoryRelease(fact)
             return nil
         }
         self.renderTarget = rt
         #endif
     }
+
+    #if os(Windows)
+    /// The ID2D1RenderTarget, for what draws in it by itself.
+    public var native: UnsafeMutableRawPointer? { renderTarget }
+    #endif
 
     deinit {
         #if canImport(CDirect2D)
