@@ -6,5 +6,6 @@
 #include "D2DRenderTarget.h"
 #include "D2DGeometry.h"
 #include "D2DResources.h"
+#include "D2DLayered.h"
 
 #endif /* D2D_H */
