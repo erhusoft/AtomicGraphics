@@ -8,6 +8,10 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
     private var factory: D2DFactoryRef?
     private var renderTarget: D2DRenderTargetRef?
     #endif
+    #if os(Windows)
+    /// The bitmap of a see-through window, when it draws in one: `renderTarget` is then its own.
+    private var layered: D2DLayeredTargetRef?
+    #endif
     public private(set) var size: CGSize
     public private(set) var isDrawing: Bool = false
 
@@ -26,11 +30,44 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
     }
 
     #if os(Windows)
+    /// Draws in `hwnd`, a window with `WS_EX_LAYERED`: what is not drawn is see-through, and the pointer goes through it
+    /// to what is behind. Each frame is put on the screen when it ends.
+    public init?(layeredWindow hwnd: UnsafeMutableRawPointer, size: CGSize) {
+        self.size = size
+        guard let fact = D2DFactoryCreate() else { return nil }
+        self.factory = fact
+        guard let target = D2DLayeredTargetCreate(fact, hwnd, D2DSize(width: size.width, height: size.height)) else { return nil }
+        self.layered = target
+        self.renderTarget = D2DLayeredTargetRenderTarget(target)
+    }
+
+    /// Whether it draws in a see-through window.
+    public var isLayered: Bool { layered != nil }
+
     /// The ID2D1RenderTarget, for what draws in it by itself.
     public var native: UnsafeMutableRawPointer? { renderTarget }
+
+    /// Fills a bubble in a see-through window: a rounded rectangle and, if there is `arrow`, a triangle from its side to the
+    /// tip, as one shape with one edge, over a soft shadow.
+    public func fillBubble(_ body: CGRect, cornerRadius: Double, arrow: (base1: CGPoint, tip: CGPoint, base2: CGPoint)?,
+                           fill: CGColor, border: CGColor, borderWidth: Double, shadow: CGColor, shadowRadius: Double, shadowOffset: Double) {
+        guard let layered, isDrawing else { return }
+        let point = { (p: CGPoint) in D2DPoint(x: p.x, y: p.y) }
+        let none = CGPoint(x: 0, y: 0)
+        D2DLayeredTargetFillBubble(layered, D2DRect(x: body.origin.x, y: body.origin.y, width: body.size.width, height: body.size.height),
+                                   cornerRadius, arrow != nil, point(arrow?.base1 ?? none), point(arrow?.tip ?? none),
+                                   point(arrow?.base2 ?? none), fill.d2dColor, border.d2dColor, borderWidth, shadow.d2dColor,
+                                   shadowRadius, shadowOffset)
+    }
     #endif
 
     deinit {
+        #if os(Windows)
+        if let layered {
+            D2DLayeredTargetRelease(layered)
+            renderTarget = nil
+        }
+        #endif
         #if canImport(CDirect2D)
         if let rt = renderTarget {
             D2DRenderTargetRelease(rt)
@@ -45,6 +82,9 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         #if canImport(CDirect2D)
         guard let rt = renderTarget else { return }
         isDrawing = true
+        #if os(Windows)
+        if let layered { return D2DLayeredTargetBeginDraw(layered) }
+        #endif
         D2DRenderTargetBeginDraw(rt)
         #endif
     }
@@ -53,6 +93,9 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         #if canImport(CDirect2D)
         guard let rt = renderTarget else { return false }
         isDrawing = false
+        #if os(Windows)
+        if let layered { return D2DLayeredTargetEndDraw(layered) == 0 }
+        #endif
         let hr = D2DRenderTargetEndDraw(rt)
         return hr == 0
         #else
@@ -72,6 +115,12 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         guard let rt = renderTarget else { return }
         self.size = size
         let d2dSize = D2DSize(width: size.width, height: size.height)
+        #if os(Windows)
+        if let layered {
+            _ = D2DLayeredTargetResize(layered, d2dSize)
+            return
+        }
+        #endif
         _ = D2DRenderTargetResize(rt, d2dSize)
         #endif
     }
