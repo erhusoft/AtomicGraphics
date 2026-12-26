@@ -552,9 +552,15 @@ bool D2DCanvasBeginBitmap(D2DCanvas *c, uint32_t width, uint32_t height, double 
         if (FAILED(card.As(&dxgi)) || FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(factory.GetAddressOf())))
             || FAILED(factory->CreateDevice(dxgi.Get(), &c->ownDevice))) return false;
     }
-    c->forget();
-    c->device = c->ownDevice;
-    if (!makeBitmap(c, width, height) || !start(c, scale)) return false;
+    if (c->device.Get() != c->ownDevice.Get()) {
+        c->forget();
+        c->device = c->ownDevice;
+    }
+    if (!c->bitmap || c->width != width || c->height != height) {
+        if (!makeBitmap(c, width, height)) return false;
+    }
+    c->levels.clear();
+    if (!start(c, scale)) return false;
     c->dc()->Clear(D2D1::ColorF(0, 0, 0, 0));
     return true;
 }
