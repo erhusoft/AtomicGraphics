@@ -1,24 +1,31 @@
 #include "../internal/D2DInternal.h"
 #include "../include/D2DFactory.h"
 #include <stdlib.h>
-
 #if defined(_WIN32)
+#include <mutex>
+
+static std::mutex g_factoryMutex;
+static ID2D1Factory1* g_sharedFactory = nullptr;
+
+ID2D1Factory1* D2DGetSharedFactory() {
+    std::lock_guard<std::mutex> lock(g_factoryMutex);
+    if (!g_sharedFactory) {
+        D2D1_FACTORY_OPTIONS options = {};
+        options.debugLevel = D2D1_DEBUG_LEVEL_NONE;
+        D2D1CreateFactory(
+            D2D1_FACTORY_TYPE_MULTI_THREADED,
+            __uuidof(ID2D1Factory1),
+            &options,
+            (void**)&g_sharedFactory
+        );
+    }
+    return g_sharedFactory;
+}
 
 D2DFactoryRef D2DFactoryCreate(void) {
-    ID2D1Factory* factory = NULL;
-    D2D1_FACTORY_OPTIONS options;
-    options.debugLevel = D2D1_DEBUG_LEVEL_NONE;
-    
-    HRESULT hr = D2D1CreateFactory(
-        D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        __uuidof(ID2D1Factory),
-        &options,
-        (void**)&factory
-    );
-    
-    if (FAILED(hr) || !factory) {
-        return NULL;
-    }
+    ID2D1Factory1* factory = D2DGetSharedFactory();
+    if (!factory) return NULL;
+    factory->AddRef();
     return (D2DFactoryRef)factory;
 }
 

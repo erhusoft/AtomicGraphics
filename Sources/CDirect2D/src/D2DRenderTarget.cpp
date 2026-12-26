@@ -1,66 +1,288 @@
 #include "../internal/D2DInternal.h"
 #include "../include/D2DRenderTarget.h"
 #include <stdlib.h>
+#include <mutex>
+#include <unordered_map>
 
 #if defined(_WIN32)
 
+namespace {
+
+struct SharedD2DDevice {
+    ID3D11Device* d3dDevice = nullptr;
+    ID3D11DeviceContext* d3dContext = nullptr;
+    IDXGIDevice1* dxgiDevice = nullptr;
+    IDXGIFactory2* dxgiFactory = nullptr;
+    ID2D1Device* d2dDevice = nullptr;
+
+    void reset() {
+        if (d2dDevice) { d2dDevice->Release(); d2dDevice = nullptr; }
+        if (dxgiFactory) { dxgiFactory->Release(); dxgiFactory = nullptr; }
+        if (dxgiDevice) { dxgiDevice->Release(); dxgiDevice = nullptr; }
+        if (d3dContext) { d3dContext->Release(); d3dContext = nullptr; }
+        if (d3dDevice) { d3dDevice->Release(); d3dDevice = nullptr; }
+    }
+
+    bool ensure() {
+        if (d2dDevice && dxgiFactory && d3dDevice) return true;
+        reset();
+        ID2D1Factory1* d2dFactory = D2DGetSharedFactory();
+        if (!d2dFactory) return false;
+        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        D3D_FEATURE_LEVEL levels[] = {
+            D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
+            D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_1
+        };
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 6, D3D11_SDK_VERSION, &d3dDevice, nullptr, &d3dContext);
+        if (FAILED(hr) || !d3dDevice) {
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 6, D3D11_SDK_VERSION, &d3dDevice, nullptr, &d3dContext);
+        }
+        if (FAILED(hr) || !d3dDevice) {
+            reset();
+            return false;
+        }
+        if (FAILED(d3dDevice->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDevice)) || !dxgiDevice) {
+            reset();
+            return false;
+        }
+        dxgiDevice->SetMaximumFrameLatency(1);
+        IDXGIAdapter* adapter = nullptr;
+        if (FAILED(dxgiDevice->GetAdapter(&adapter)) || !adapter) {
+            reset();
+            return false;
+        }
+        hr = adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&dxgiFactory);
+        adapter->Release();
+        if (FAILED(hr) || !dxgiFactory) {
+            reset();
+            return false;
+        }
+        if (FAILED(d2dFactory->CreateDevice(dxgiDevice, &d2dDevice)) || !d2dDevice) {
+            reset();
+            return false;
+        }
+        return true;
+    }
+};
+
+struct HwndSurface {
+    HWND hwnd = nullptr;
+    IDXGISwapChain1* swapChain = nullptr;
+    ID2D1DeviceContext* dc = nullptr;
+    ID2D1Bitmap1* backBuffer = nullptr;
+    UINT width = 0;
+    UINT height = 0;
+    bool inDraw = false;
+    bool pendingResize = false;
+    UINT pendingWidth = 0;
+    UINT pendingHeight = 0;
+
+    bool bindBackBuffer() {
+        if (!swapChain || !dc) return false;
+        if (backBuffer) {
+            dc->SetTarget(nullptr);
+            backBuffer->Release();
+            backBuffer = nullptr;
+        }
+        IDXGISurface* dxgiSurface = nullptr;
+        HRESULT hr = swapChain->GetBuffer(0, __uuidof(IDXGISurface), (void**)&dxgiSurface);
+        if (FAILED(hr) || !dxgiSurface) return false;
+        D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f
+        );
+        hr = dc->CreateBitmapFromDxgiSurface(dxgiSurface, &props, &backBuffer);
+        dxgiSurface->Release();
+        if (FAILED(hr) || !backBuffer) return false;
+        dc->SetTarget(backBuffer);
+        dc->SetDpi(96.0f, 96.0f);
+        return true;
+    }
+
+    HRESULT applyResize(UINT w, UINT h) {
+        if (width == w && height == h && backBuffer) return S_OK;
+        dc->SetTarget(nullptr);
+        if (backBuffer) { backBuffer->Release(); backBuffer = nullptr; }
+        HRESULT hr = swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(hr)) return hr;
+        width = w;
+        height = h;
+        return bindBackBuffer() ? S_OK : E_FAIL;
+    }
+
+    ~HwndSurface() {
+        if (dc) dc->SetTarget(nullptr);
+        if (backBuffer) { backBuffer->Release(); backBuffer = nullptr; }
+        if (dc) { dc->Release(); dc = nullptr; }
+        if (swapChain) { swapChain->Release(); swapChain = nullptr; }
+    }
+};
+
+std::mutex g_mutex;
+SharedD2DDevice g_shared;
+std::unordered_map<void*, HwndSurface*> g_surfaces;
+
+} // namespace
+
 D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factoryRef, void* hwnd, D2DSize size) {
-    if (!factoryRef || !hwnd) return NULL;
-    ID2D1Factory* factory = (ID2D1Factory*)factoryRef;
-    
-    D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
-    );
-    
-    D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
-        (HWND)hwnd,
-        D2D1::SizeU((UINT32)size.width, (UINT32)size.height),
-        D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS
-    );
-    
-    ID2D1HwndRenderTarget* hwndRT = NULL;
-    HRESULT hr = factory->CreateHwndRenderTarget(rtProps, hwndProps, &hwndRT);
-    if (FAILED(hr) || !hwndRT) {
+    (void)factoryRef;
+    if (!hwnd) return NULL;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_shared.ensure()) return NULL;
+
+    UINT w = size.width >= 1.0 ? (UINT)size.width : 1u;
+    UINT h = size.height >= 1.0 ? (UINT)size.height : 1u;
+
+    HwndSurface* surface = new HwndSurface();
+    surface->hwnd = (HWND)hwnd;
+    surface->width = w;
+    surface->height = h;
+
+    DXGI_SWAP_CHAIN_DESC1 desc = {};
+    desc.Width = w;
+    desc.Height = h;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.Stereo = FALSE;
+    desc.SampleDesc.Count = 1;
+    desc.SampleDesc.Quality = 0;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_NONE;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+
+    HRESULT hr = g_shared.dxgiFactory->CreateSwapChainForHwnd(g_shared.d3dDevice, (HWND)hwnd, &desc, nullptr, nullptr, &surface->swapChain);
+    if (FAILED(hr) || !surface->swapChain) {
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        hr = g_shared.dxgiFactory->CreateSwapChainForHwnd(g_shared.d3dDevice, (HWND)hwnd, &desc, nullptr, nullptr, &surface->swapChain);
+    }
+    if (FAILED(hr) || !surface->swapChain) {
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        hr = g_shared.dxgiFactory->CreateSwapChainForHwnd(g_shared.d3dDevice, (HWND)hwnd, &desc, nullptr, nullptr, &surface->swapChain);
+    }
+    if (FAILED(hr) || !surface->swapChain) {
+        delete surface;
         return NULL;
     }
-    return (D2DRenderTargetRef)hwndRT;
+    g_shared.dxgiFactory->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);
+
+    hr = g_shared.d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &surface->dc);
+    if (FAILED(hr) || !surface->dc || !surface->bindBackBuffer()) {
+        delete surface;
+        return NULL;
+    }
+
+    g_surfaces[(void*)surface->dc] = surface;
+    return (D2DRenderTargetRef)surface->dc;
 }
 
 void D2DRenderTargetRelease(D2DRenderTargetRef target) {
-    if (target) {
-        ((ID2D1HwndRenderTarget*)target)->Release();
+    if (!target) return;
+    HwndSurface* owned = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_surfaces.find(target);
+        if (it != g_surfaces.end()) {
+            owned = it->second;
+            g_surfaces.erase(it);
+        }
     }
+    if (owned) {
+        delete owned;
+        return;
+    }
+    ((ID2D1RenderTarget*)target)->Release();
 }
 
 void D2DRenderTargetBeginDraw(D2DRenderTargetRef target) {
-    if (target) {
-        ((ID2D1HwndRenderTarget*)target)->BeginDraw();
+    if (!target) return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_surfaces.find(target);
+        if (it != g_surfaces.end()) it->second->inDraw = true;
     }
+    ((ID2D1RenderTarget*)target)->BeginDraw();
 }
 
 int32_t D2DRenderTargetEndDraw(D2DRenderTargetRef target) {
     if (!target) return -1;
-    HRESULT hr = ((ID2D1HwndRenderTarget*)target)->EndDraw();
+    HRESULT hr = ((ID2D1RenderTarget*)target)->EndDraw();
+    HwndSurface* s = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_surfaces.find(target);
+        if (it != g_surfaces.end()) {
+            s = it->second;
+            s->inDraw = false;
+        }
+    }
+    if (s) {
+        if (SUCCEEDED(hr)) {
+            HRESULT phr = s->swapChain->Present(0, 0);
+            if (s->pendingResize) {
+                s->pendingResize = false;
+                (void)s->applyResize(s->pendingWidth, s->pendingHeight);
+            }
+            if (phr == DXGI_STATUS_OCCLUDED) return 0;
+            if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_shared.reset();
+                return (int32_t)phr;
+            }
+            return SUCCEEDED(phr) ? 0 : (int32_t)phr;
+        }
+        if (s->pendingResize) {
+            s->pendingResize = false;
+            (void)s->applyResize(s->pendingWidth, s->pendingHeight);
+        }
+        if (hr == D2DERR_RECREATE_TARGET) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_shared.reset();
+        }
+    }
     return (int32_t)hr;
 }
 
 int32_t D2DRenderTargetResize(D2DRenderTargetRef target, D2DSize size) {
     if (!target) return -1;
-    D2D1_SIZE_U sz = D2D1::SizeU((UINT32)size.width, (UINT32)size.height);
+    UINT w = size.width >= 1.0 ? (UINT)size.width : 1u;
+    UINT h = size.height >= 1.0 ? (UINT)size.height : 1u;
+    HwndSurface* s = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_surfaces.find(target);
+        if (it != g_surfaces.end()) s = it->second;
+    }
+    if (s) {
+        if (s->inDraw) {
+            s->pendingResize = true;
+            s->pendingWidth = w;
+            s->pendingHeight = h;
+            return 0;
+        }
+        HRESULT hr = s->applyResize(w, h);
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_shared.reset();
+        }
+        return (int32_t)hr;
+    }
+    D2D1_SIZE_U sz = D2D1::SizeU(w, h);
     HRESULT hr = ((ID2D1HwndRenderTarget*)target)->Resize(sz);
     return (int32_t)hr;
 }
 
 void D2DRenderTargetClear(D2DRenderTargetRef target, D2DColor color) {
     if (target) {
-        ((ID2D1HwndRenderTarget*)target)->Clear(ToD2D1Color(color));
+        ((ID2D1RenderTarget*)target)->Clear(ToD2D1Color(color));
     }
 }
 
 void D2DRenderTargetFillRectangle(D2DRenderTargetRef target, D2DRect rect, D2DColor color) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -71,7 +293,7 @@ void D2DRenderTargetFillRectangle(D2DRenderTargetRef target, D2DRect rect, D2DCo
 
 void D2DRenderTargetDrawRectangle(D2DRenderTargetRef target, D2DRect rect, D2DColor color, double strokeWidth) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -82,7 +304,7 @@ void D2DRenderTargetDrawRectangle(D2DRenderTargetRef target, D2DRect rect, D2DCo
 
 void D2DRenderTargetFillRoundedRectangle(D2DRenderTargetRef target, D2DRoundedRect roundedRect, D2DColor color) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -93,7 +315,7 @@ void D2DRenderTargetFillRoundedRectangle(D2DRenderTargetRef target, D2DRoundedRe
 
 void D2DRenderTargetDrawRoundedRectangle(D2DRenderTargetRef target, D2DRoundedRect roundedRect, D2DColor color, double strokeWidth) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -104,7 +326,7 @@ void D2DRenderTargetDrawRoundedRectangle(D2DRenderTargetRef target, D2DRoundedRe
 
 void D2DRenderTargetFillEllipse(D2DRenderTargetRef target, D2DEllipse ellipse, D2DColor color) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -115,7 +337,7 @@ void D2DRenderTargetFillEllipse(D2DRenderTargetRef target, D2DEllipse ellipse, D
 
 void D2DRenderTargetDrawEllipse(D2DRenderTargetRef target, D2DEllipse ellipse, D2DColor color, double strokeWidth) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -126,7 +348,7 @@ void D2DRenderTargetDrawEllipse(D2DRenderTargetRef target, D2DEllipse ellipse, D
 
 void D2DRenderTargetFillGeometry(D2DRenderTargetRef target, D2DGeometryRef geometry, D2DColor color) {
     if (!target || !geometry) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -137,7 +359,7 @@ void D2DRenderTargetFillGeometry(D2DRenderTargetRef target, D2DGeometryRef geome
 
 void D2DRenderTargetDrawGeometry(D2DRenderTargetRef target, D2DGeometryRef geometry, D2DColor color, double strokeWidth) {
     if (!target || !geometry) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (SUCCEEDED(hr) && brush) {
@@ -156,7 +378,7 @@ void D2DRenderTargetDrawText(
     D2DColor color
 ) {
     if (!target || !text || textLength == 0) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
 
     static IDWriteFactory* dwriteFactory = NULL;
     if (!dwriteFactory) {
@@ -200,13 +422,13 @@ void D2DRenderTargetDrawText(
 
 void D2DRenderTargetPushAxisAlignedClip(D2DRenderTargetRef target, D2DRect clipRect) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     rt->PushAxisAlignedClip(ToD2D1Rect(clipRect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 }
 
 void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     rt->PopAxisAlignedClip();
 }
 
@@ -219,7 +441,7 @@ void D2DRenderTargetFillLinearGradient(
     D2DColor endColor
 ) {
     if (!target) return;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
 
     D2D1_GRADIENT_STOP gradientStops[2];
     gradientStops[0].color = ToD2D1Color(startColor);

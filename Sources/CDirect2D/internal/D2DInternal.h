@@ -7,10 +7,15 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d2d1.h>
+#include <d2d1_1.h>
 #include <d2d1helper.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <dwrite.h>
 
 #ifdef __cplusplus
+ID2D1Factory1* D2DGetSharedFactory();
+
 static inline D2D1_COLOR_F ToD2D1Color(D2DColor c) {
     return D2D1::ColorF((FLOAT)c.r, (FLOAT)c.g, (FLOAT)c.b, (FLOAT)c.a);
 }

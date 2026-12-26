@@ -6,7 +6,7 @@
 
 D2DSolidColorBrushRef D2DCreateSolidColorBrush(D2DRenderTargetRef target, D2DColor color) {
     if (!target) return NULL;
-    ID2D1HwndRenderTarget* rt = (ID2D1HwndRenderTarget*)target;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
     ID2D1SolidColorBrush* brush = NULL;
     HRESULT hr = rt->CreateSolidColorBrush(ToD2D1Color(color), &brush);
     if (FAILED(hr) || !brush) {
