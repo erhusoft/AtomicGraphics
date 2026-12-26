@@ -381,7 +381,9 @@ struct D2DCanvas {
         } else if (paint.kind == D2DCanvasRadial) {
             // Those here start at the center: the first radius moves the places.
             std::vector<double> moved(paint.stops, paint.stops + paint.stopCount * 5);
-            for (size_t i = 0; i < paint.stopCount; i++) moved[i * 5] = (v[2] + moved[i * 5] * (v[3] - v[2])) / v[3];
+            if (v[3] > 0) {
+                for (size_t i = 0; i < paint.stopCount; i++) moved[i * 5] = (v[2] + moved[i * 5] * (v[3] - v[2])) / v[3];
+            }
             D2DCanvasPaint inner = paint;
             inner.stops = moved.data();
             auto all = stops(inner);
@@ -725,6 +727,7 @@ void D2DCanvasEndShadow(D2DCanvas *c, const D2DCanvasShadow *shadow, double opac
         rest->SetValue(D2D1_COMPOSITE_PROP_MODE, D2D1_COMPOSITE_MODE_DESTINATION_OUT);
         // The blur asks for an end.
         auto crop = c->effect(CLSID_D2D1Crop, nullptr);
+        if (!crop) return;
         float room = (float)(shadow->blur * c->grown() * 2 + 64);
         crop->SetInputEffect(0, rest.Get());
         crop->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(-room, -room, c->width + room, c->height + room));
@@ -746,8 +749,6 @@ void D2DCanvasEndShadow(D2DCanvas *c, const D2DCanvasShadow *shadow, double opac
     }
     // Both are mixed first, and go as one.
     State plain;
-    ComPtr<ID2D1CommandList> list;
-    if (FAILED(c->dc()->CreateCommandList(&list))) return;
     ComPtr<ID2D1Image> both;
     D2D1_BLEND_MODE mix;
     if (shadow->isAbove) {
