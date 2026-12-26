@@ -14,8 +14,10 @@ struct SharedD2DDevice {
     IDXGIDevice1* dxgiDevice = nullptr;
     IDXGIFactory2* dxgiFactory = nullptr;
     ID2D1Device* d2dDevice = nullptr;
+    IDCompositionDevice* dcompDevice = nullptr;
 
     void reset() {
+        if (dcompDevice) { dcompDevice->Release(); dcompDevice = nullptr; }
         if (d2dDevice) { d2dDevice->Release(); d2dDevice = nullptr; }
         if (dxgiFactory) { dxgiFactory->Release(); dxgiFactory = nullptr; }
         if (dxgiDevice) { dxgiDevice->Release(); dxgiDevice = nullptr; }
@@ -62,6 +64,9 @@ struct SharedD2DDevice {
             reset();
             return false;
         }
+        // DirectComposition enables per-pixel alpha compositing with DWM Acrylic/Mica backdrops.
+        // Optional: if unavailable, swap chains fall back to CreateSwapChainForHwnd.
+        (void)DCompositionCreateDevice(dxgiDevice, __uuidof(IDCompositionDevice), (void**)&dcompDevice);
         return true;
     }
 };
@@ -69,6 +74,8 @@ struct SharedD2DDevice {
 struct HwndSurface {
     HWND hwnd = nullptr;
     IDXGISwapChain1* swapChain = nullptr;
+    IDCompositionTarget* dcompTarget = nullptr;
+    IDCompositionVisual* dcompVisual = nullptr;
     ID2D1DeviceContext* dc = nullptr;
     ID2D1Bitmap1* backBuffer = nullptr;
     UINT width = 0;
@@ -116,6 +123,12 @@ struct HwndSurface {
         if (dc) dc->SetTarget(nullptr);
         if (backBuffer) { backBuffer->Release(); backBuffer = nullptr; }
         if (dc) { dc->Release(); dc = nullptr; }
+        if (dcompVisual) { dcompVisual->Release(); dcompVisual = nullptr; }
+        if (dcompTarget) {
+            dcompTarget->SetRoot(nullptr);
+            dcompTarget->Release();
+            dcompTarget = nullptr;
+        }
         if (swapChain) { swapChain->Release(); swapChain = nullptr; }
     }
 };
@@ -149,11 +162,34 @@ D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factoryRef, void* hwn
     desc.SampleDesc.Quality = 0;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     desc.BufferCount = 2;
-    desc.Scaling = DXGI_SCALING_NONE;
+    desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
-    HRESULT hr = g_shared.dxgiFactory->CreateSwapChainForHwnd(g_shared.d3dDevice, (HWND)hwnd, &desc, nullptr, nullptr, &surface->swapChain);
+    HRESULT hr = E_FAIL;
+    if (g_shared.dcompDevice) {
+        hr = g_shared.dxgiFactory->CreateSwapChainForComposition(g_shared.d3dDevice, &desc, nullptr, &surface->swapChain);
+        if (SUCCEEDED(hr) && surface->swapChain) {
+            HRESULT hrT = g_shared.dcompDevice->CreateTargetForHwnd((HWND)hwnd, TRUE, &surface->dcompTarget);
+            HRESULT hrV = SUCCEEDED(hrT) ? g_shared.dcompDevice->CreateVisual(&surface->dcompVisual) : hrT;
+            if (SUCCEEDED(hrV) && surface->dcompTarget && surface->dcompVisual) {
+                surface->dcompVisual->SetContent(surface->swapChain);
+                surface->dcompTarget->SetRoot(surface->dcompVisual);
+                g_shared.dcompDevice->Commit();
+            } else {
+                if (surface->dcompVisual) { surface->dcompVisual->Release(); surface->dcompVisual = nullptr; }
+                if (surface->dcompTarget) { surface->dcompTarget->Release(); surface->dcompTarget = nullptr; }
+                surface->swapChain->Release();
+                surface->swapChain = nullptr;
+                hr = E_FAIL;
+            }
+        }
+    }
+    if (FAILED(hr) || !surface->swapChain) {
+        desc.Scaling = DXGI_SCALING_NONE;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        hr = g_shared.dxgiFactory->CreateSwapChainForHwnd(g_shared.d3dDevice, (HWND)hwnd, &desc, nullptr, nullptr, &surface->swapChain);
+    }
     if (FAILED(hr) || !surface->swapChain) {
         desc.Scaling = DXGI_SCALING_STRETCH;
         hr = g_shared.dxgiFactory->CreateSwapChainForHwnd(g_shared.d3dDevice, (HWND)hwnd, &desc, nullptr, nullptr, &surface->swapChain);
@@ -190,7 +226,12 @@ void D2DRenderTargetRelease(D2DRenderTargetRef target) {
         }
     }
     if (owned) {
+        bool hadDcomp = owned->dcompTarget != nullptr;
         delete owned;
+        if (hadDcomp) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (g_shared.dcompDevice) g_shared.dcompDevice->Commit();
+        }
         return;
     }
     ((ID2D1RenderTarget*)target)->Release();

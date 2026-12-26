@@ -36,6 +36,9 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedLibrary("d2d1", .when(platforms: [.windows])),
+                .linkedLibrary("d3d11", .when(platforms: [.windows])),
+                .linkedLibrary("dxgi", .when(platforms: [.windows])),
+                .linkedLibrary("dcomp", .when(platforms: [.windows])),
                 .linkedLibrary("dwrite", .when(platforms: [.windows])),
                 .linkedLibrary("dxguid", .when(platforms: [.windows])),
                 .linkedLibrary("ole32", .when(platforms: [.windows])),

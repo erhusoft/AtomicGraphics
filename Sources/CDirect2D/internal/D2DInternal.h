@@ -11,6 +11,7 @@
 #include <d2d1helper.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <dcomp.h>
 #include <dwrite.h>
 
 #ifdef __cplusplus
