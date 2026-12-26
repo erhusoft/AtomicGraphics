@@ -261,8 +261,10 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 
             case .fillPath(let path, let color, let alpha):
                 guard let fact = factory,
-                      let pathGeo = D2DPathGeometryCreate(fact),
-                      let sink = D2DPathGeometryOpen(pathGeo) else { continue }
+                      let pathGeo = D2DPathGeometryCreate(fact) else { continue }
+                defer { D2DGeometryRelease(pathGeo) }
+                guard let sink = D2DPathGeometryOpen(pathGeo) else { continue }
+                defer { D2DGeometrySinkRelease(sink) }
 
                 var isFigureOpen = false
                 for element in path.elements {
@@ -296,17 +298,17 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 }
                 if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
                 D2DGeometrySinkClose(sink)
-                D2DGeometrySinkRelease(sink)
 
                 var d2dCol = color.d2dColor
                 if alpha < 1.0 { d2dCol.a *= alpha }
                 D2DRenderTargetFillGeometry(rt, pathGeo, d2dCol)
-                D2DGeometryRelease(pathGeo)
 
             case .strokePath(let path, let color, let strokeWidth, let alpha):
                 guard let fact = factory,
-                      let pathGeo = D2DPathGeometryCreate(fact),
-                      let sink = D2DPathGeometryOpen(pathGeo) else { continue }
+                      let pathGeo = D2DPathGeometryCreate(fact) else { continue }
+                defer { D2DGeometryRelease(pathGeo) }
+                guard let sink = D2DPathGeometryOpen(pathGeo) else { continue }
+                defer { D2DGeometrySinkRelease(sink) }
 
                 var isFigureOpen = false
                 for element in path.elements {
@@ -340,12 +342,10 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                 }
                 if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
                 D2DGeometrySinkClose(sink)
-                D2DGeometrySinkRelease(sink)
 
                 var d2dCol = color.d2dColor
                 if alpha < 1.0 { d2dCol.a *= alpha }
                 D2DRenderTargetDrawGeometry(rt, pathGeo, d2dCol, strokeWidth)
-                D2DGeometryRelease(pathGeo)
 
             case .drawText(let text, let rect, let fontName, let fontSize, let color):
                 let d2dRect = D2DRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
