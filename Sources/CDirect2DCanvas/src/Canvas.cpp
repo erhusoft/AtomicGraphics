@@ -180,6 +180,7 @@ struct Level {
     ComPtr<ID2D1CommandList> list;
     ComPtr<ID2D1SolidColorBrush> brush;
     std::vector<Push> pushes;
+    std::vector<ComPtr<ID2D1Layer>> layers;
     std::vector<State> outer;
     State state;
 };
@@ -191,8 +192,6 @@ struct D2DCanvas {
     ComPtr<ID2D1Device> device;
     ComPtr<ID2D1RenderTarget> target;
     ComPtr<ID2D1Bitmap1> bitmap;
-    ComPtr<ID2D1Bitmap1> scratchRGBA;
-    UINT scratchWidth = 0, scratchHeight = 0;
     ComPtr<ID2D1Device> ownDevice; // For bitmaps without a window.
     UINT width = 0, height = 0;
     double scale = 1;
@@ -209,7 +208,6 @@ struct D2DCanvas {
 
     void forget() {
         levels.clear(); spare.clear(); spareBrushes.clear(); conics.clear(); gradients.clear(); strokes.clear();
-        scratchRGBA.Reset(); scratchWidth = 0; scratchHeight = 0;
         bitmap.Reset(); target.Reset(); device.Reset(); factory.Reset();
     }
 
@@ -247,8 +245,14 @@ struct D2DCanvas {
 
     void popTo(size_t count) {
         auto &pushes = top().pushes;
+        auto &layers = top().layers;
         while (pushes.size() > count) {
-            if (pushes.back() == Push::Rect) dc()->PopAxisAlignedClip(); else dc()->PopLayer();
+            if (pushes.back() == Push::Rect) {
+                dc()->PopAxisAlignedClip();
+            } else {
+                dc()->PopLayer();
+                if (!layers.empty()) layers.pop_back();
+            }
             pushes.pop_back();
         }
         state().pushes = pushes.size();
@@ -257,6 +261,16 @@ struct D2DCanvas {
     void pushed(Push kind) {
         top().pushes.push_back(kind);
         state().pushes = top().pushes.size();
+    }
+
+    void pushLayer(const D2D1_LAYER_PARAMETERS1 &params) {
+        ComPtr<ID2D1Layer> layer;
+        // Command lists require a null layer; bitmap device contexts get a distinct layer resource
+        // kept alive until PopLayer so nested layers never collide with D2DERR_LAYER_ALREADY_IN_USE.
+        if (!top().list) dc()->CreateLayer(nullptr, &layer);
+        dc()->PushLayer(params, layer.Get());
+        top().layers.push_back(layer);
+        pushed(Push::Layer);
     }
 
     void save() { top().outer.push_back(state()); }
@@ -700,26 +714,20 @@ void D2DCanvasDrawLine(D2DCanvas *c, double x0, double y0, double x1, double y1,
 }
 void D2DCanvasDrawRGBA(D2DCanvas *c, const uint8_t *pixels, uint32_t width, uint32_t height, double x, double y) {
     if (!pixels || !width || !height) return;
+    // Create a fresh immutable bitmap with initial data instead of calling CopyFromMemory on a reused bitmap:
+    // CopyFromMemory forces an internal Direct2D Flush if the GPU still references the bitmap from a prior frame,
+    // which fails with D2DERR_POP_CALL_DID_NOT_MATCH_PUSH (0x88990013) whenever a clip or layer is open on the stack.
     auto format = D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
-    if (!c->scratchRGBA || c->scratchWidth < width || c->scratchHeight < height
-        || (uint64_t)c->scratchWidth * c->scratchHeight > (uint64_t)width * height * 4) {
-        c->scratchRGBA.Reset();
-        c->scratchWidth = 0;
-        c->scratchHeight = 0;
-        if (FAILED(c->dc()->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0,
-                                         D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format), &c->scratchRGBA))) {
-            return;
-        }
-        c->scratchWidth = width;
-        c->scratchHeight = height;
+    ComPtr<ID2D1Bitmap1> bmp;
+    if (FAILED(c->dc()->CreateBitmap(D2D1::SizeU(width, height), pixels, width * 4,
+                                     D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format), &bmp))) {
+        return;
     }
-    D2D1_RECT_U dst = {0, 0, width, height};
-    if (FAILED(c->scratchRGBA->CopyFromMemory(&dst, pixels, width * 4))) return;
     auto to = D2D1::RectF((float)x, (float)y, (float)(x + width), (float)(y + height));
     auto from = D2D1::RectF(0, 0, (float)width, (float)height);
     c->paint([&](ID2D1DeviceContext *dc, float opacity) {
         dc->SetTransform(Matrix::Identity());
-        dc->DrawBitmap(c->scratchRGBA.Get(), &to, opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &from, nullptr);
+        dc->DrawBitmap(bmp.Get(), &to, opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &from, nullptr);
         dc->SetTransform(c->state().matrix);
     });
 }
@@ -762,13 +770,23 @@ void D2DCanvasClipRect(D2DCanvas *c, double x, double y, double width, double he
     D2DCanvasClip(c, &path, false);
 }
 void D2DCanvasClip(D2DCanvas *c, const D2DCanvasPath *path, bool isAliased) {
+    // Axis-aligned rectangular clips (including aliased `.clipped()`) do not need an offscreen layer.
+    if (c->isUpright() && path->count == 5 && path->verbs[0] == D2DCanvasMove
+        && path->verbs[1] == D2DCanvasLine && path->verbs[2] == D2DCanvasLine
+        && path->verbs[3] == D2DCanvasLine && path->verbs[4] == D2DCanvasClose) {
+        const double *p = path->points;
+        if (p[1] == p[3] && p[2] == p[4] && p[5] == p[7] && p[6] == p[0] && p[4] >= p[0] && p[5] >= p[1]) {
+            auto rect = D2D1::RectF((float)p[0], (float)p[1], (float)p[4], (float)p[5]);
+            c->dc()->PushAxisAlignedClip(rect, isAliased ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            return c->pushed(Push::Rect);
+        }
+    }
     auto shape = c->geometry(*path);
     if (!shape) return D2DCanvasClipRect(c, 0, 0, 0, 0);
     D2D1_RECT_F bounds;
     shape->GetBounds(nullptr, &bounds);
     if (!(bounds.right > bounds.left && bounds.bottom > bounds.top)) return D2DCanvasClipRect(c, 0, 0, 0, 0);
-    c->dc()->PushLayer(D2D1::LayerParameters1(bounds, shape.Get(), isAliased ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
-    c->pushed(Push::Layer);
+    c->pushLayer(D2D1::LayerParameters1(bounds, shape.Get(), isAliased ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE));
 }
 
 void D2DCanvasDrawText(D2DCanvas *c, void *given, double x, double y, const D2DCanvasPaint *paint, const D2DCanvasTextPart *parts, size_t count) {
@@ -817,9 +835,8 @@ void D2DCanvasDrawImage(D2DCanvas *c, D2DCanvasImage *image, const double *sourc
 
 void D2DCanvasBeginLayer(D2DCanvas *c, double opacity) {
     c->save();
-    c->dc()->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
-                                              (float)std::clamp(opacity, 0.0, 1.0)), nullptr);
-    c->pushed(Push::Layer);
+    c->pushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
+                                        (float)std::clamp(opacity, 0.0, 1.0)));
     c->state().opacity = 1;
     c->state().blend = Normal;
 }
@@ -832,7 +849,42 @@ void D2DCanvasEndBlend(D2DCanvas *c, int32_t mode, double opacity) {
 }
 
 void D2DCanvasEndShadow(D2DCanvas *c, const D2DCanvasShadow *shadow, double opacity) {
-    auto drawn = c->endApart();
+    auto drawnList = c->endApart();
+    if (!drawnList) return;
+    // Flatten the command list into a bitmap on a clean context before feeding it to CLSID_D2D1Shadow and
+    // drawing it over the canvas: replaying a command list that contains PushLayer directly inside an effect
+    // graph (or twice in the same EndDraw batch) fails with D2DERR_LAYER_ALREADY_IN_USE (0x88990013).
+    ComPtr<ID2D1Image> drawn = drawnList;
+    float bx = 0, by = 0;
+    D2D1_RECT_F localBounds = {};
+    if (!shadow->isInverted && SUCCEEDED(c->dc()->GetImageLocalBounds(drawnList.Get(), &localBounds))
+        && std::isfinite(localBounds.left) && std::isfinite(localBounds.top)
+        && std::isfinite(localBounds.right) && std::isfinite(localBounds.bottom)) {
+        float x0 = std::max(0.0f, std::floor(localBounds.left) - 2.0f);
+        float y0 = std::max(0.0f, std::floor(localBounds.top) - 2.0f);
+        float x1 = std::min((float)c->width, std::ceil(localBounds.right) + 2.0f);
+        float y1 = std::min((float)c->height, std::ceil(localBounds.bottom) + 2.0f);
+        UINT bw = x1 > x0 ? (UINT)(x1 - x0) : 0;
+        UINT bh = y1 > y0 ? (UINT)(y1 - y0) : 0;
+        if (bw > 0 && bh > 0) {
+            auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+            ComPtr<ID2D1Bitmap1> baked;
+            if (SUCCEEDED(c->dc()->CreateBitmap(D2D1::SizeU(bw, bh), nullptr, 0,
+                                                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format), &baked))) {
+                State bakeState;
+                bakeState.matrix = Matrix::Translation(-x0, -y0);
+                if (c->open(baked.Get(), nullptr, bakeState)) {
+                    c->dc()->Clear(D2D1::ColorF(0, 0, 0, 0));
+                    c->dc()->DrawImage(drawnList.Get());
+                    if (SUCCEEDED(c->close())) {
+                        bx = x0;
+                        by = y0;
+                        drawn = baked;
+                    }
+                }
+            }
+        }
+    }
     auto &m = c->state().matrix;
     ComPtr<ID2D1Image> caster = drawn, cast;
     if (shadow->isInverted) {
@@ -857,13 +909,22 @@ void D2DCanvasEndShadow(D2DCanvas *c, const D2DCanvasShadow *shadow, double opac
     effect->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F((float)shadow->color[0], (float)shadow->color[1], (float)shadow->color[2], (float)shadow->color[3]));
     moved->SetInputEffect(0, effect.Get());
     moved->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
-                    Matrix::Translation((float)(shadow->offsetX * m._11 + shadow->offsetY * m._21), (float)(shadow->offsetX * m._12 + shadow->offsetY * m._22)));
+                    Matrix::Translation(bx + (float)(shadow->offsetX * m._11 + shadow->offsetY * m._21),
+                                        by + (float)(shadow->offsetX * m._12 + shadow->offsetY * m._22)));
     moved->GetOutput(&cast);
+    ComPtr<ID2D1Image> placedDrawn = drawn;
+    if (bx != 0 || by != 0) {
+        auto shift = c->effect(CLSID_D2D12DAffineTransform, drawn.Get());
+        if (shift) {
+            shift->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, Matrix::Translation(bx, by));
+            shift->GetOutput(&placedDrawn);
+        }
+    }
     int around = c->state().blend;
     if (shadow->isAlone) return c->put(cast.Get(), shadow->blend == Normal ? around : shadow->blend, opacity);
     if (!shadow->isAbove && shadow->blend == Normal && opacity >= 1 && around == Normal) {
         c->put(cast.Get(), Normal, 1);
-        return c->put(drawn.Get(), Normal, 1);
+        return c->put(placedDrawn.Get(), Normal, 1);
     }
     // Both are mixed first, and go as one.
     State plain;
@@ -879,14 +940,14 @@ void D2DCanvasEndShadow(D2DCanvas *c, const D2DCanvasShadow *shadow, double opac
             if (mixed) mixed->SetValue(D2D1_COMPOSITE_PROP_MODE, compositing(shadow->blend));
         }
         if (!mixed) return;
-        mixed->SetInput(0, drawn.Get());
+        mixed->SetInput(0, placedDrawn.Get());
         mixed->SetInput(1, cast.Get());
         mixed->GetOutput(&both);
     } else {
         auto mixed = c->effect(CLSID_D2D1Composite, nullptr);
         if (!mixed) return;
         mixed->SetInput(0, cast.Get());
-        mixed->SetInput(1, drawn.Get());
+        mixed->SetInput(1, placedDrawn.Get());
         mixed->GetOutput(&both);
     }
     c->put(both.Get(), around, opacity);
@@ -961,7 +1022,6 @@ void D2DCanvasClipToMask(D2DCanvas *c, double x, double y, double width, double 
     if (!brush) return D2DCanvasClipRect(c, 0, 0, 0, 0);
     // The mask ends at its bounds, which the layer alone does not see to.
     D2DCanvasClipRect(c, x, y, width, height);
-    c->dc()->PushLayer(D2D1::LayerParameters1(rect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1, brush.Get()), nullptr);
-    c->pushed(Push::Layer);
+    c->pushLayer(D2D1::LayerParameters1(rect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1, brush.Get()));
 }
 #endif
