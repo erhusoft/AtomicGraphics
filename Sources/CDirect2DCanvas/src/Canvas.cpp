@@ -191,6 +191,8 @@ struct D2DCanvas {
     ComPtr<ID2D1Device> device;
     ComPtr<ID2D1RenderTarget> target;
     ComPtr<ID2D1Bitmap1> bitmap;
+    ComPtr<ID2D1Bitmap1> scratchRGBA;
+    UINT scratchWidth = 0, scratchHeight = 0;
     ComPtr<ID2D1Device> ownDevice; // For bitmaps without a window.
     UINT width = 0, height = 0;
     double scale = 1;
@@ -207,6 +209,7 @@ struct D2DCanvas {
 
     void forget() {
         levels.clear(); spare.clear(); spareBrushes.clear(); conics.clear(); gradients.clear(); strokes.clear();
+        scratchRGBA.Reset(); scratchWidth = 0; scratchHeight = 0;
         bitmap.Reset(); target.Reset(); device.Reset(); factory.Reset();
     }
 
@@ -443,6 +446,9 @@ struct D2DCanvas {
     }
 
     ComPtr<ID2D1StrokeStyle1> style(const D2DCanvasStroke &stroke) {
+        if (stroke.dashCount == 0 && stroke.cap == 0 && stroke.join == 0 && stroke.miterLimit == 10.0) {
+            return nullptr;
+        }
         std::vector<float> dash;
         // Its lengths are told in widths of the line.
         for (size_t i = 0; i < stroke.dashCount; i++) dash.push_back((float)(stroke.dash[i] / std::max(stroke.width, 1e-6)));
@@ -666,6 +672,55 @@ void D2DCanvasFillRounded(D2DCanvas *c, double x, double y, double width, double
     auto over = D2D1::RectF((float)x, (float)y, (float)(x + width), (float)(y + height));
     c->paint([&](ID2D1DeviceContext *dc, float opacity) {
         dc->FillRoundedRectangle(D2D1::RoundedRect(over, (float)radius, (float)radius), c->brush(*paint, opacity, over).Get());
+    });
+}
+void D2DCanvasFillEllipse(D2DCanvas *c, double cx, double cy, double rx, double ry, const D2DCanvasPaint *paint) {
+    auto ellipse = D2D1::Ellipse(D2D1::Point2F((float)cx, (float)cy), (float)rx, (float)ry);
+    auto over = D2D1::RectF((float)(cx - rx), (float)(cy - ry), (float)(cx + rx), (float)(cy + ry));
+    c->paint([&](ID2D1DeviceContext *dc, float opacity) { dc->FillEllipse(ellipse, c->brush(*paint, opacity, over).Get()); });
+}
+void D2DCanvasStrokeEllipse(D2DCanvas *c, double cx, double cy, double rx, double ry, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke) {
+    auto style = c->style(*stroke);
+    auto ellipse = D2D1::Ellipse(D2D1::Point2F((float)cx, (float)cy), (float)rx, (float)ry);
+    auto over = D2D1::RectF((float)(cx - rx - stroke->width), (float)(cy - ry - stroke->width),
+                            (float)(cx + rx + stroke->width), (float)(cy + ry + stroke->width));
+    c->paint([&](ID2D1DeviceContext *dc, float opacity) {
+        dc->DrawEllipse(ellipse, c->brush(*paint, opacity, over).Get(), (float)stroke->width, style.Get());
+    });
+}
+void D2DCanvasDrawLine(D2DCanvas *c, double x0, double y0, double x1, double y1, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke) {
+    auto style = c->style(*stroke);
+    auto from = D2D1::Point2F((float)x0, (float)y0);
+    auto to = D2D1::Point2F((float)x1, (float)y1);
+    auto over = D2D1::RectF((float)(std::min(x0, x1) - stroke->width), (float)(std::min(y0, y1) - stroke->width),
+                            (float)(std::max(x0, x1) + stroke->width), (float)(std::max(y0, y1) + stroke->width));
+    c->paint([&](ID2D1DeviceContext *dc, float opacity) {
+        dc->DrawLine(from, to, c->brush(*paint, opacity, over).Get(), (float)stroke->width, style.Get());
+    });
+}
+void D2DCanvasDrawRGBA(D2DCanvas *c, const uint8_t *pixels, uint32_t width, uint32_t height, double x, double y) {
+    if (!pixels || !width || !height) return;
+    auto format = D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    if (!c->scratchRGBA || c->scratchWidth < width || c->scratchHeight < height
+        || (uint64_t)c->scratchWidth * c->scratchHeight > (uint64_t)width * height * 4) {
+        c->scratchRGBA.Reset();
+        c->scratchWidth = 0;
+        c->scratchHeight = 0;
+        if (FAILED(c->dc()->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0,
+                                         D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format), &c->scratchRGBA))) {
+            return;
+        }
+        c->scratchWidth = width;
+        c->scratchHeight = height;
+    }
+    D2D1_RECT_U dst = {0, 0, width, height};
+    if (FAILED(c->scratchRGBA->CopyFromMemory(&dst, pixels, width * 4))) return;
+    auto to = D2D1::RectF((float)x, (float)y, (float)(x + width), (float)(y + height));
+    auto from = D2D1::RectF(0, 0, (float)width, (float)height);
+    c->paint([&](ID2D1DeviceContext *dc, float opacity) {
+        dc->SetTransform(Matrix::Identity());
+        dc->DrawBitmap(c->scratchRGBA.Get(), &to, opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &from, nullptr);
+        dc->SetTransform(c->state().matrix);
     });
 }
 void D2DCanvasStrokePath(D2DCanvas *c, const D2DCanvasPath *path, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke) {

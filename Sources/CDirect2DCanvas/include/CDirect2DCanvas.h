@@ -88,7 +88,12 @@ void D2DCanvasGetMatrix(D2DCanvas *canvas, double *values);
 void D2DCanvasFill(D2DCanvas *canvas, const D2DCanvasPath *path, const D2DCanvasPaint *paint);
 void D2DCanvasFillRect(D2DCanvas *canvas, double x, double y, double width, double height, const D2DCanvasPaint *paint);
 void D2DCanvasFillRounded(D2DCanvas *canvas, double x, double y, double width, double height, double radius, const D2DCanvasPaint *paint);
+void D2DCanvasFillEllipse(D2DCanvas *canvas, double cx, double cy, double rx, double ry, const D2DCanvasPaint *paint);
 void D2DCanvasStrokePath(D2DCanvas *canvas, const D2DCanvasPath *path, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke);
+void D2DCanvasStrokeEllipse(D2DCanvas *canvas, double cx, double cy, double rx, double ry, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke);
+void D2DCanvasDrawLine(D2DCanvas *canvas, double x0, double y0, double x1, double y1, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke);
+/// Draws premultiplied RGBA8 pixels (`width * 4` stride) at device pixel coordinates `(x, y)`.
+void D2DCanvasDrawRGBA(D2DCanvas *canvas, const uint8_t *pixels, uint32_t width, uint32_t height, double x, double y);
 void D2DCanvasClip(D2DCanvas *canvas, const D2DCanvasPath *path, bool isAliased);
 void D2DCanvasClipRect(D2DCanvas *canvas, double x, double y, double width, double height);
 
