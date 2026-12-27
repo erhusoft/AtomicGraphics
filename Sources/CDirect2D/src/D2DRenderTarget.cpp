@@ -77,7 +77,11 @@ struct HwndSurface {
     IDCompositionTarget* dcompTarget = nullptr;
     IDCompositionVisual* dcompVisual = nullptr;
     ID2D1DeviceContext* dc = nullptr;
-    ID2D1Bitmap1* backBuffer = nullptr;
+    // One bitmap per physical buffer of the chain. In the flip model the buffers rotate at every Present, so the
+    // target of the context has to point at the buffer to draw in now; keeping one bound forever draws each frame
+    // into the buffer that is on the screen, and the window flickers between the new frame and the last one.
+    ID2D1Bitmap1* bufferTargets[2] = {nullptr, nullptr};
+    IDXGISurface* bufferSurfaces[2] = {nullptr, nullptr};
     UINT width = 0;
     UINT height = 0;
     bool inDraw = false;
@@ -85,33 +89,46 @@ struct HwndSurface {
     UINT pendingWidth = 0;
     UINT pendingHeight = 0;
 
+    void dropTargets() {
+        if (dc) dc->SetTarget(nullptr);
+        for (int i = 0; i < 2; i++) {
+            if (bufferTargets[i]) { bufferTargets[i]->Release(); bufferTargets[i] = nullptr; }
+            if (bufferSurfaces[i]) { bufferSurfaces[i]->Release(); bufferSurfaces[i] = nullptr; }
+        }
+    }
+
     bool bindBackBuffer() {
         if (!swapChain || !dc) return false;
-        if (backBuffer) {
-            dc->SetTarget(nullptr);
-            backBuffer->Release();
-            backBuffer = nullptr;
+        IDXGISurface* surface = nullptr;
+        HRESULT hr = swapChain->GetBuffer(0, __uuidof(IDXGISurface), (void**)&surface);
+        if (FAILED(hr) || !surface) return false;
+        for (int i = 0; i < 2; i++) {
+            if (bufferTargets[i] && bufferSurfaces[i] == surface) {
+                dc->SetTarget(bufferTargets[i]);
+                surface->Release();
+                return true;
+            }
         }
-        IDXGISurface* dxgiSurface = nullptr;
-        HRESULT hr = swapChain->GetBuffer(0, __uuidof(IDXGISurface), (void**)&dxgiSurface);
-        if (FAILED(hr) || !dxgiSurface) return false;
+        int slot = bufferTargets[0] == nullptr ? 0 : 1;
         D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
             96.0f, 96.0f
         );
-        hr = dc->CreateBitmapFromDxgiSurface(dxgiSurface, &props, &backBuffer);
-        dxgiSurface->Release();
-        if (FAILED(hr) || !backBuffer) return false;
-        dc->SetTarget(backBuffer);
+        hr = dc->CreateBitmapFromDxgiSurface(surface, &props, &bufferTargets[slot]);
+        if (FAILED(hr) || !bufferTargets[slot]) {
+            surface->Release();
+            return false;
+        }
+        bufferSurfaces[slot] = surface; // keeps the reference of the chain, one per buffer
+        dc->SetTarget(bufferTargets[slot]);
         dc->SetDpi(96.0f, 96.0f);
         return true;
     }
 
     HRESULT applyResize(UINT w, UINT h) {
-        if (width == w && height == h && backBuffer) return S_OK;
-        dc->SetTarget(nullptr);
-        if (backBuffer) { backBuffer->Release(); backBuffer = nullptr; }
+        if (width == w && height == h && bufferTargets[0]) return S_OK;
+        dropTargets();
         HRESULT hr = swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) return hr;
         width = w;
@@ -121,7 +138,10 @@ struct HwndSurface {
 
     ~HwndSurface() {
         if (dc) dc->SetTarget(nullptr);
-        if (backBuffer) { backBuffer->Release(); backBuffer = nullptr; }
+        for (int i = 0; i < 2; i++) {
+            if (bufferTargets[i]) { bufferTargets[i]->Release(); bufferTargets[i] = nullptr; }
+            if (bufferSurfaces[i]) { bufferSurfaces[i]->Release(); bufferSurfaces[i] = nullptr; }
+        }
         if (dc) { dc->Release(); dc = nullptr; }
         if (dcompVisual) { dcompVisual->Release(); dcompVisual = nullptr; }
         if (dcompTarget) {
@@ -239,11 +259,17 @@ void D2DRenderTargetRelease(D2DRenderTargetRef target) {
 
 void D2DRenderTargetBeginDraw(D2DRenderTargetRef target) {
     if (!target) return;
+    HwndSurface* s = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         auto it = g_surfaces.find(target);
-        if (it != g_surfaces.end()) it->second->inDraw = true;
+        if (it != g_surfaces.end()) {
+            s = it->second;
+            s->inDraw = true;
+        }
     }
+    // The last Present rotated the buffers of the chain: the context draws in the buffer that is behind now.
+    if (s) s->bindBackBuffer();
     ((ID2D1RenderTarget*)target)->BeginDraw();
 }
 
@@ -261,7 +287,9 @@ int32_t D2DRenderTargetEndDraw(D2DRenderTargetRef target) {
     }
     if (s) {
         if (SUCCEEDED(hr)) {
-            HRESULT phr = s->swapChain->Present(0, 0);
+            // Sincroniza con la cadencia del escritorio: presentar sin sincronía en una cadena de composición
+            // asoma fotogramas viejos entre los nuevos, y la ventana parpadea.
+            HRESULT phr = s->swapChain->Present(1, 0);
             if (s->pendingResize) {
                 s->pendingResize = false;
                 (void)s->applyResize(s->pendingWidth, s->pendingHeight);

@@ -604,7 +604,54 @@ void D2DCanvasGetMatrix(D2DCanvas *c, double *v) {
     v[0] = m._11; v[1] = m._12; v[2] = m._21; v[3] = m._22; v[4] = m._31; v[5] = m._32;
 }
 
+namespace {
+    /// Detects the straight line of two points, when the path is only `move` and `line`.
+    bool detectLine(const D2DCanvasPath &path, D2D1_POINT_2F &from, D2D1_POINT_2F &to) {
+        if (path.count != 2 || path.verbs[0] != D2DCanvasMove || path.verbs[1] != D2DCanvasLine) return false;
+        from = D2D1::Point2F((float)path.points[0], (float)path.points[1]);
+        to = D2D1::Point2F((float)path.points[2], (float)path.points[3]);
+        return true;
+    }
+
+    /// Detects the canonical ellipse of `Path(ellipseIn:)`: a move to the right end, four quarters with the
+    /// controls at the kappa of the circle, and a close. Drawing it as an ellipse spares building a path
+    /// geometry for every circle of the canvas in every frame.
+    bool detectEllipse(const D2DCanvasPath &path, D2D1_ELLIPSE &out) {
+        if (path.count != 6) return false;
+        const D2DCanvasVerb wanted[] = {D2DCanvasMove, D2DCanvasCubic, D2DCanvasCubic, D2DCanvasCubic, D2DCanvasCubic, D2DCanvasClose};
+        for (size_t i = 0; i < 6; i++) if (path.verbs[i] != wanted[i]) return false;
+        const double *p = path.points;
+        double cx = (p[12] + p[18]) / 2, cy = (p[13] + p[19]) / 2;
+        double rx = std::abs(p[0] - cx), ry = std::abs(p[7] - cy);
+        if (!(rx > 0) || !(ry > 0)) return false;
+        const double k = 0.5522847498307935;
+        double eps = (rx + ry) * 1e-9 + 1e-9;
+        auto close = [eps](double got, double want) { return std::abs(got - want) <= eps; };
+        if (!close(p[0], cx + rx) || !close(p[1], cy)) return false;
+        if (!close(p[2], cx + rx) || !close(p[3], cy + k * ry)) return false;
+        if (!close(p[4], cx + k * rx) || !close(p[5], cy + ry)) return false;
+        if (!close(p[6], cx) || !close(p[7], cy + ry)) return false;
+        if (!close(p[8], cx - k * rx) || !close(p[9], cy + ry)) return false;
+        if (!close(p[10], cx - rx) || !close(p[11], cy + k * ry)) return false;
+        if (!close(p[12], cx - rx) || !close(p[13], cy)) return false;
+        if (!close(p[14], cx - rx) || !close(p[15], cy - k * ry)) return false;
+        if (!close(p[16], cx - k * rx) || !close(p[17], cy - ry)) return false;
+        if (!close(p[18], cx) || !close(p[19], cy - ry)) return false;
+        if (!close(p[20], cx + k * rx) || !close(p[21], cy - ry)) return false;
+        if (!close(p[22], cx + rx) || !close(p[23], cy - k * ry)) return false;
+        if (!close(p[24], cx + rx) || !close(p[25], cy)) return false;
+        out = D2D1::Ellipse(D2D1::Point2F((float)cx, (float)cy), (float)rx, (float)ry);
+        return true;
+    }
+}
+
 void D2DCanvasFill(D2DCanvas *c, const D2DCanvasPath *path, const D2DCanvasPaint *paint) {
+    D2D1_ELLIPSE ellipse;
+    if (detectEllipse(*path, ellipse)) {
+        D2D1_RECT_F over = D2D1::RectF(ellipse.point.x - ellipse.radiusX, ellipse.point.y - ellipse.radiusY,
+                                       ellipse.point.x + ellipse.radiusX, ellipse.point.y + ellipse.radiusY);
+        return c->paint([&](ID2D1DeviceContext *dc, float opacity) { dc->FillEllipse(ellipse, c->brush(*paint, opacity, over).Get()); });
+    }
     auto shape = c->geometry(*path);
     if (!shape) return;
     D2D1_RECT_F over = {};
@@ -622,11 +669,27 @@ void D2DCanvasFillRounded(D2DCanvas *c, double x, double y, double width, double
     });
 }
 void D2DCanvasStrokePath(D2DCanvas *c, const D2DCanvasPath *path, const D2DCanvasPaint *paint, const D2DCanvasStroke *stroke) {
+    auto style = c->style(*stroke);
+    D2D1_ELLIPSE ellipse;
+    D2D1_POINT_2F from, to;
+    if (detectEllipse(*path, ellipse)) {
+        D2D1_RECT_F over = D2D1::RectF(ellipse.point.x - ellipse.radiusX - (float)stroke->width, ellipse.point.y - ellipse.radiusY - (float)stroke->width,
+                                       ellipse.point.x + ellipse.radiusX + (float)stroke->width, ellipse.point.y + ellipse.radiusY + (float)stroke->width);
+        return c->paint([&](ID2D1DeviceContext *dc, float opacity) {
+            dc->DrawEllipse(ellipse, c->brush(*paint, opacity, over).Get(), (float)stroke->width, style.Get());
+        });
+    }
+    if (detectLine(*path, from, to)) {
+        D2D1_RECT_F over = D2D1::RectF(std::min(from.x, to.x) - (float)stroke->width, std::min(from.y, to.y) - (float)stroke->width,
+                                       std::max(from.x, to.x) + (float)stroke->width, std::max(from.y, to.y) + (float)stroke->width);
+        return c->paint([&](ID2D1DeviceContext *dc, float opacity) {
+            dc->DrawLine(from, to, c->brush(*paint, opacity, over).Get(), (float)stroke->width, style.Get());
+        });
+    }
     auto shape = c->geometry(*path);
     if (!shape) return;
     D2D1_RECT_F over = {};
     if (paint->kind == D2DCanvasConic) shape->GetBounds(nullptr, &over);
-    auto style = c->style(*stroke);
     c->paint([&](ID2D1DeviceContext *dc, float opacity) {
         dc->DrawGeometry(shape.Get(), c->brush(*paint, opacity, over).Get(), (float)stroke->width, style.Get());
     });
