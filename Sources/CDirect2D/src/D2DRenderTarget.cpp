@@ -501,6 +501,44 @@ void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target) {
     rt->PopAxisAlignedClip();
 }
 
+void* D2DRenderTargetPushTranslation(D2DRenderTargetRef target, double dx, double dy) {
+    if (!target) return nullptr;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
+    // No state block, no reference to give back: the matrix that was in effect is kept, and put back on the pop.
+    auto* saved = (D2D1_MATRIX_3X2_F*)malloc(sizeof(D2D1_MATRIX_3X2_F));
+    if (!saved) return nullptr;
+    rt->GetTransform(saved);
+    rt->SetTransform(D2D1::Matrix3x2F::Translation((FLOAT)dx, (FLOAT)dy) * *saved);
+    return saved;
+}
+
+void D2DRenderTargetPopTranslation(D2DRenderTargetRef target, void* savedState) {
+    if (!target || !savedState) return;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
+    rt->SetTransform(*(D2D1_MATRIX_3X2_F*)savedState);
+    free(savedState);
+}
+
+void* D2DRenderTargetPushOpacity(D2DRenderTargetRef target, double opacity) {
+    if (!target) return nullptr;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
+    ID2D1Layer* layer = nullptr;
+    if (FAILED(rt->CreateLayer(nullptr, &layer)) || !layer) return nullptr;
+    // Without bounds, the group is all that is drawn until it is popped.
+    D2D1_LAYER_PARAMETERS parameters = D2D1::LayerParameters(
+        D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(),
+        (FLOAT)opacity, nullptr, D2D1_LAYER_OPTIONS_NONE);
+    rt->PushLayer(&parameters, layer);
+    return layer;
+}
+
+void D2DRenderTargetPopOpacity(D2DRenderTargetRef target, void* layerRef) {
+    if (!target || !layerRef) return;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
+    rt->PopLayer();
+    ((ID2D1Layer*)layerRef)->Release();
+}
+
 void D2DRenderTargetFillLinearGradient(
     D2DRenderTargetRef target,
     D2DRect rect,
@@ -660,6 +698,35 @@ void D2DRenderTargetPushAxisAlignedClip(D2DRenderTargetRef target, D2DRect clipR
 }
 
 void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void* D2DRenderTargetPushTranslation(D2DRenderTargetRef target, double dx, double dy) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+    return nullptr;
+}
+
+void D2DRenderTargetPopTranslation(D2DRenderTargetRef target, void* savedState) {
+    (void)savedState;
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void* D2DRenderTargetPushOpacity(D2DRenderTargetRef target, double opacity) {
+    (void)opacity;
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+    return nullptr;
+}
+
+void D2DRenderTargetPopOpacity(D2DRenderTargetRef target, void* layerRef) {
+    (void)layerRef;
     if (target) {
         ((StubD2DRenderTarget*)target)->commandCount++;
     }

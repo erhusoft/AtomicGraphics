@@ -10,6 +10,12 @@ public protocol D2DRenderTargetBackend: AnyObject, Sendable {
     func pushClip(rect: CGRect)
     func popClip()
     func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor)
+    /// Moves what is drawn from now on by (`dx`, `dy`), on top of wherever it is moved already, until `popTranslation()`.
+    func pushTranslation(dx: Double, dy: Double)
+    func popTranslation()
+    /// Draws what comes next as one group with `opacity` over what is there, until `popOpacity()`.
+    func pushOpacity(_ opacity: Double)
+    func popOpacity()
 }
 
 extension D2DRenderTargetBackend {
@@ -17,4 +23,8 @@ extension D2DRenderTargetBackend {
     public func pushClip(rect: CGRect) {}
     public func popClip() {}
     public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {}
+    public func pushTranslation(dx: Double, dy: Double) {}
+    public func popTranslation() {}
+    public func pushOpacity(_ opacity: Double) {}
+    public func popOpacity() {}
 }

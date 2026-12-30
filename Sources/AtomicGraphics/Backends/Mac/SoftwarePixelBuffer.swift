@@ -24,6 +24,24 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     private var blurStack: [(saved: [UInt32], radius: Double)] = []
     /// Each open blend layer: the pixels drawn before its `beginBlendLayer`, and its blend mode.
     private var blendStack: [(saved: [UInt32], mode: DrawingBlendMode)] = []
+    /// The translations in effect, the latest last, and their sum in points: where what is drawn is moved to.
+    private var translationStack: [CGPoint] = []
+    private var offsetX = 0.0
+    private var offsetY = 0.0
+    /// Each open group of opacity: the pixels drawn before it began, and its opacity.
+    private var opacityStack: [(saved: [UInt32], opacity: Double)] = []
+
+    /// Where a point of the drawing lands on the buffer: moved by the translations in effect, and scaled.
+    @inline(__always) private func device(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: (point.x + offsetX) * scale, y: (point.y + offsetY) * scale)
+    }
+
+    /// Where a rectangle of the drawing lands on the buffer, as `device(_:)` moves its points.
+    @inline(__always) private func device(_ rect: CGRect) -> CGRect {
+        if scale == 1.0 && offsetX == 0 && offsetY == 0 { return rect }
+        return CGRect(x: (rect.origin.x + offsetX) * scale, y: (rect.origin.y + offsetY) * scale,
+                      width: rect.size.width * scale, height: rect.size.height * scale)
+    }
 
     /// The overlap of two rectangles; empty when they do not overlap.
     private static func intersection(_ a: CGRect, _ b: CGRect) -> CGRect {
@@ -74,6 +92,10 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         isDrawing = true
         clipStack.removeAll()
         clip = ClipState()
+        translationStack.removeAll()
+        offsetX = 0
+        offsetY = 0
+        opacityStack.removeAll()
     }
 
     public func endDraw() -> Bool {
@@ -103,12 +125,8 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     public func execute(commands: [CGContext.DrawingCommand]) {
         guard isDrawing else { return }
         let s = scale
-        @inline(__always) func sr(_ r: CGRect) -> CGRect {
-            s == 1.0 ? r : CGRect(x: r.origin.x * s, y: r.origin.y * s, width: r.size.width * s, height: r.size.height * s)
-        }
-        @inline(__always) func sp(_ p: CGPoint) -> CGPoint {
-            CGPoint(x: p.x * s, y: p.y * s)
-        }
+        @inline(__always) func sr(_ r: CGRect) -> CGRect { device(r) }
+        @inline(__always) func sp(_ p: CGPoint) -> CGPoint { device(p) }
         for cmd in commands {
             switch cmd {
             case .fillRect(let rect, let color, let alpha):
@@ -245,10 +263,15 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let srcG = srcColor.green * 255.0
         let srcB = srcColor.blue * 255.0
 
+        // Source-over with the colors as they are: the backdrop counts as much as it is covered.
         let outA = effAlpha + dstA * (1.0 - effAlpha)
-        let outR = (srcR * effAlpha + dstR * (1.0 - effAlpha))
-        let outG = (srcG * effAlpha + dstG * (1.0 - effAlpha))
-        let outB = (srcB * effAlpha + dstB * (1.0 - effAlpha))
+        guard outA > 0.0005 else {
+            pixels[y * width + x] = 0
+            return
+        }
+        let outR = (srcR * effAlpha + dstR * dstA * (1.0 - effAlpha)) / outA
+        let outG = (srcG * effAlpha + dstG * dstA * (1.0 - effAlpha)) / outA
+        let outB = (srcB * effAlpha + dstB * dstA * (1.0 - effAlpha)) / outA
 
         let rI = UInt32(max(0, min(255, outR)))
         let gI = UInt32(max(0, min(255, outG)))
@@ -304,9 +327,10 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             let dstBlue = Double(dst & 0xFF)
 
             let outAlpha = alpha + dstAlpha * (1 - alpha)
-            let outRed = srcRed * 255 * alpha + dstRed * (1 - alpha)
-            let outGreen = srcGreen * 255 * alpha + dstGreen * (1 - alpha)
-            let outBlue = srcBlue * 255 * alpha + dstBlue * (1 - alpha)
+            guard outAlpha > 0.0005 else { continue }
+            let outRed = (srcRed * 255 * alpha + dstRed * dstAlpha * (1 - alpha)) / outAlpha
+            let outGreen = (srcGreen * 255 * alpha + dstGreen * dstAlpha * (1 - alpha)) / outAlpha
+            let outBlue = (srcBlue * 255 * alpha + dstBlue * dstAlpha * (1 - alpha)) / outAlpha
 
             let aI = UInt32(max(0, min(255, outAlpha * 255)))
             let rI = UInt32(max(0, min(255, outRed)))
@@ -410,6 +434,52 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             let bI = UInt32(max(0, min(255, outRGB.2 * 255)))
             pixels[index] = (aI << 24) | (rI << 16) | (gI << 8) | bI
         }
+    }
+
+    public func pushTranslation(dx: Double, dy: Double) {
+        translationStack.append(CGPoint(x: offsetX, y: offsetY))
+        offsetX += dx
+        offsetY += dy
+    }
+
+    public func popTranslation() {
+        guard let previous = translationStack.popLast() else { return }
+        offsetX = previous.x
+        offsetY = previous.y
+    }
+
+    /// Keeps what is drawn from now on inside `rect`, until `popClip()`, as the clip command of a context does.
+    public func pushClip(rect: CGRect) {
+        clipStack.append(clip)
+        let moved = device(rect)
+        clip.bounds = clip.bounds.map { Self.intersection($0, moved) } ?? moved
+    }
+
+    public func popClip() {
+        clip = clipStack.popLast() ?? ClipState()
+    }
+
+    /// What is drawn goes to a layer of its own, which is put over what was there, all of it with the same opacity,
+    /// when the group ends.
+    public func pushOpacity(_ opacity: Double) {
+        opacityStack.append((saved: pixels, opacity: opacity))
+        pixels = [UInt32](repeating: 0, count: width * height)
+    }
+
+    public func popOpacity() {
+        guard let frame = opacityStack.popLast() else { return }
+        let layer = pixels
+        pixels = frame.saved
+        // The layer over what was there, as in the normal blend, with each pixel as translucent as the group.
+        var scaled = layer
+        if frame.opacity < 1.0 {
+            let factor = max(0, frame.opacity)
+            for index in scaled.indices {
+                let alpha = UInt32((Double((scaled[index] >> 24) & 0xFF) * factor).rounded())
+                scaled[index] = (alpha << 24) | (scaled[index] & 0x00FF_FFFF)
+            }
+        }
+        compositeBlended(scaled, mode: .normal)
     }
 
     /// One separable box blur of `values` in place: a horizontal then a vertical pass, with the outside counted as zero.
@@ -729,7 +799,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     private func fillPath(_ path: CGPath, color: CGColor, alpha: Double) {
         guard scale.isFinite, scale > 0 else { return }
         let subpaths = path.flattenedSubpaths().map { points in
-            points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+            points.map { device($0) }
         }
         let allPoints = subpaths.flatMap { $0 }
         guard !allPoints.isEmpty,
@@ -775,7 +845,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     private func strokePath(_ path: CGPath, color: CGColor, lineWidth: Double, alpha: Double) {
         guard scale.isFinite, scale > 0, lineWidth.isFinite, lineWidth > 0 else { return }
         let subpaths = path.flattenedSubpaths().map { points in
-            points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+            points.map { device($0) }
         }
         guard subpaths.flatMap({ $0 }).allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
         for points in subpaths where points.count > 1 {

@@ -192,6 +192,42 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         #endif
     }
 
+    #if canImport(CDirect2D)
+    /// The drawing state each translation saved, the latest last. A translation that saved none keeps its place, so
+    /// that each one is given back in its turn.
+    private var savedStates: [UnsafeMutableRawPointer?] = []
+    /// The layer of each group of opacity, the latest last, with its place kept the same way.
+    private var opacityLayers: [UnsafeMutableRawPointer?] = []
+    #endif
+
+    public func pushTranslation(dx: Double, dy: Double) {
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget else { return }
+        savedStates.append(D2DRenderTargetPushTranslation(rt, dx, dy))
+        #endif
+    }
+
+    public func popTranslation() {
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget, let state = savedStates.popLast() else { return }
+        D2DRenderTargetPopTranslation(rt, state)
+        #endif
+    }
+
+    public func pushOpacity(_ opacity: Double) {
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget else { return }
+        opacityLayers.append(D2DRenderTargetPushOpacity(rt, opacity))
+        #endif
+    }
+
+    public func popOpacity() {
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget, let layer = opacityLayers.popLast() else { return }
+        D2DRenderTargetPopOpacity(rt, layer)
+        #endif
+    }
+
     public func fillLinearGradient(rect: CGRect, startPoint: CGPoint, endPoint: CGPoint, startColor: CGColor, endColor: CGColor) {
         #if canImport(CDirect2D)
         guard let rt = renderTarget else { return }

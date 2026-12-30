@@ -66,6 +66,20 @@ void D2DRenderTargetPushAxisAlignedClip(D2DRenderTargetRef target, D2DRect clipR
 /// Pops the top-most clipping rectangle off the render target.
 void D2DRenderTargetPopAxisAlignedClip(D2DRenderTargetRef target);
 
+/// Saves the drawing state, and moves what is drawn from now on by (dx, dy). Returns the saved state, to give back to
+/// `D2DRenderTargetPopTranslation`, or null if it could not be saved.
+void* D2DRenderTargetPushTranslation(D2DRenderTargetRef target, double dx, double dy);
+
+/// Restores the drawing state that `D2DRenderTargetPushTranslation` saved.
+void D2DRenderTargetPopTranslation(D2DRenderTargetRef target, void* savedState);
+
+/// Draws what comes next as one group with `opacity`, over what is already drawn, until it is popped. Returns the
+/// layer, to give back to `D2DRenderTargetPopOpacity`, or null if it could not be made.
+void* D2DRenderTargetPushOpacity(D2DRenderTargetRef target, double opacity);
+
+/// Ends the group that `D2DRenderTargetPushOpacity` began.
+void D2DRenderTargetPopOpacity(D2DRenderTargetRef target, void* layer);
+
 /// Fills a rectangle with a linear gradient from startPoint to endPoint between startColor and endColor.
 void D2DRenderTargetFillLinearGradient(
     D2DRenderTargetRef target,
