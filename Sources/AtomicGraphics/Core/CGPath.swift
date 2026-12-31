@@ -1,6 +1,7 @@
 import Foundation
 
-public final class CGPath: Equatable, @unchecked Sendable {
+/// A path of lines and curves (`CoreGraphics.CGPath`). Unlike the one of Apple, this one can also be added to.
+public class CGPath: Equatable, @unchecked Sendable {
     public static func == (lhs: CGPath, rhs: CGPath) -> Bool {
         lhs.elements == rhs.elements
     }

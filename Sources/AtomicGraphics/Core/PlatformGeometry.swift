@@ -23,6 +23,15 @@ extension CGPoint {
     public var platformValue: PlatformValue { PlatformValue(x: x, y: y) }
 }
 
+#if canImport(CoreGraphics)
+extension CoreGraphics.CGPoint {
+    /// The square of the distance to `other`, as for the points of AtomicGraphics.
+    public func squaredDistance(to other: CoreGraphics.CGPoint) -> Double {
+        CGPoint(platformValue: self).squaredDistance(to: CGPoint(platformValue: other))
+    }
+}
+#endif
+
 extension CGSize {
     #if canImport(CoreGraphics)
     public typealias PlatformValue = CoreGraphics.CGSize

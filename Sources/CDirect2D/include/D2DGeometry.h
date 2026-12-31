@@ -34,6 +34,25 @@ void D2DGeometrySinkRelease(D2DGeometrySinkRef sink);
 /// Releases the path geometry.
 void D2DGeometryRelease(D2DGeometryRef geometry);
 
+/// Says how the figures of the geometry are filled: the points with an odd count of crossings, or those around which it
+/// turns. Called before the first figure.
+void D2DGeometrySinkSetFillMode(D2DGeometrySinkRef sink, bool evenOdd);
+
+/// Hears each piece of a geometry that is read: 0 begins a figure at `points[0]`, 1 is a line to `points[0]`, 2 is a
+/// curve through the controls `points[0]` and `points[1]` to `points[2]`, and 3 closes the figure.
+typedef void (*D2DPathReader)(void* context, int kind, const D2DPoint* points);
+
+/// The outline of the geometry drawn with a line of `width`. `cap` and `join` have the values of Core Graphics.
+bool D2DGeometryWiden(D2DFactoryRef factory, D2DGeometryRef geometry, double width, int cap, int join,
+                      double miterLimit, void* context, D2DPathReader reader);
+
+/// The two geometries combined: 0 is what either has, 1 what both have, 2 what only one has, 3 what the first has and
+/// the second has not.
+bool D2DGeometryCombine(D2DGeometryRef geometry, D2DGeometryRef other, int mode, void* context, D2DPathReader reader);
+
+/// The geometry without figures over each other.
+bool D2DGeometryOutline(D2DGeometryRef geometry, void* context, D2DPathReader reader);
+
 #ifdef __cplusplus
 }
 #endif
