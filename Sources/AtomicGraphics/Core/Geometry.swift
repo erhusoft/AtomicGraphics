@@ -6,6 +6,9 @@ public struct CGPoint: Equatable, Hashable, Sendable {
     public var x: Double
     public var y: Double
 
+    /// The origin, as the `CGPoint()` of CoreGraphics.
+    public init() { self.init(x: 0, y: 0) }
+
     public init(x: Double, y: Double) {
         self.x = x
         self.y = y
@@ -35,6 +38,9 @@ public struct CGSize: Equatable, Hashable, Sendable {
     public var width: Double
     public var height: Double
 
+    /// No size, as the `CGSize()` of CoreGraphics.
+    public init() { self.init(width: 0, height: 0) }
+
     public init(width: Double, height: Double) {
         self.width = width
         self.height = height
@@ -47,6 +53,9 @@ public struct CGVector: Equatable, Hashable, Sendable {
     public var dx: Double
     public var dy: Double
 
+    /// No length, as the `CGVector()` of CoreGraphics.
+    public init() { self.init(dx: 0, dy: 0) }
+
     public init(dx: Double, dy: Double) {
         self.dx = dx
         self.dy = dy
@@ -58,6 +67,9 @@ public struct CGVector: Equatable, Hashable, Sendable {
 public struct CGRect: Equatable, Hashable, Sendable {
     public var origin: CGPoint
     public var size: CGSize
+
+    /// An empty rectangle at the origin, as the `CGRect()` of CoreGraphics.
+    public init() { self.init(x: 0, y: 0, width: 0, height: 0) }
 
     public init(origin: CGPoint, size: CGSize) {
         self.origin = origin
