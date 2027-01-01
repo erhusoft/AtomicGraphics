@@ -18,6 +18,7 @@
 #include "include/effects/SkDashPathEffect.h"
 #include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
+#include "include/effects/SkRuntimeEffect.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkImageGanesh.h"
@@ -47,6 +48,46 @@ struct SetLine {
     std::vector<Run> runs;
 };
 
+/// A way of mixing of CoreGraphics that the usual rule has otherwise: the mixed color of each part is not held between
+/// black and white before it is mixed by how opaque the two are, so translucent colors burn darker and dodge lighter.
+static sk_sp<SkBlender> unheld(const char *mixed) {
+    SkString sksl;
+    sksl.printf(R"(
+        float mixed(float cs, float cb) { %s }
+        half4 main(half4 src, half4 dst) {
+            float sa = src.a, da = dst.a, ra = sa + da * (1 - sa);
+            float3 cs = sa > 0 ? float3(src.rgb) / sa : float3(0);
+            float3 cb = da > 0 ? float3(dst.rgb) / da : float3(0);
+            float3 m = float3(mixed(cs.r, cb.r), mixed(cs.g, cb.g), mixed(cs.b, cb.b));
+            float3 r = float3(src.rgb) * (1 - da) + float3(dst.rgb) * (1 - sa) + sa * da * m;
+            return half4(half3(clamp(r, 0, ra)), half(ra));
+        }
+    )", mixed);
+    auto [effect, error] = SkRuntimeEffect::MakeForBlender(sksl);
+    return effect ? effect->makeBlender(nullptr) : nullptr;
+}
+
+static sk_sp<SkBlender> burn() {
+    static sk_sp<SkBlender> made = unheld("return cb >= 1 ? 1 : cs <= 0 ? -100000 : 1 - (1 - cb) / cs;");
+    return made;
+}
+
+static sk_sp<SkBlender> dodge() {
+    static sk_sp<SkBlender> made = unheld("return cb <= 0 ? 0 : cs >= 1 ? 100000 : cb / (1 - cs);");
+    return made;
+}
+
+/// Makes `p` mix by `mode`, as CoreGraphics mixes.
+static void mix(SkPaint &p, SkBlendMode mode) {
+    if (mode == SkBlendMode::kColorBurn && burn()) p.setBlender(burn());
+    else if (mode == SkBlendMode::kColorDodge && dodge()) p.setBlender(dodge());
+    else p.setBlendMode(mode);
+}
+
+static SkBlendMode blendMode(int mode) {
+    return mode >= 0 && mode <= (int)SkBlendMode::kLastMode ? (SkBlendMode)mode : SkBlendMode::kSrcOver;
+}
+
 struct skb_ctx {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -60,8 +101,18 @@ struct skb_ctx {
     std::map<std::string, int> fontIDs;
     std::map<std::string, SetLine> lines;
     sk_sp<SkShader> shader;
-    /// Whether fills and strokes paint only where there is paint already, keeping its coverage.
-    bool isIn = false;
+    /// How what is drawn mixes with what is behind it.
+    SkBlendMode mode = SkBlendMode::kSrcOver;
+    /// The surfaces of their own that are open, the last one drawn in, with the canvas each was opened over and where
+    /// it goes in the pixels of that one.
+    struct Offscreen {
+        sk_sp<SkSurface> surface;
+        SkCanvas *parent;
+        int x, y;
+    };
+    std::vector<Offscreen> offscreens;
+    /// Where the surface drawn in is in the pixels of the one shown.
+    int offsetX = 0, offsetY = 0;
     std::map<int, sk_sp<SkImage>> images;
     std::map<int, sk_sp<SkSurface>> backs;
     int nextBack = 1;
@@ -167,7 +218,10 @@ extern "C" void skb_save(skb_ctx *s) { s->canvas->save(); }
 extern "C" void skb_restore(skb_ctx *s) { if (s->canvas->getSaveCount() > 1) s->canvas->restore(); }
 extern "C" void skb_save_layer(skb_ctx *s, float alpha, float x, float y, float w, float h) {
     SkRect bounds = SkRect::MakeXYWH(x, y, w, h);
-    s->canvas->saveLayerAlphaf(w > 0 && h > 0 ? &bounds : nullptr, alpha);
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, s->mode);
+    s->canvas->saveLayer(w > 0 && h > 0 ? &bounds : nullptr, &p);
 }
 extern "C" void skb_concat(skb_ctx *s, double a, double b, double c, double d, double tx, double ty) {
     s->canvas->concat(SkMatrix::MakeAll(a, c, tx, b, d, ty, 0, 0, 1));
@@ -180,24 +234,83 @@ extern "C" void skb_path_cubic(skb_ctx *s, float a, float b, float c, float d, f
 extern "C" void skb_path_close(skb_ctx *s) { s->path.close(); }
 extern "C" void skb_path_oval(skb_ctx *s, float x, float y, float w, float h) { s->path.addOval(SkRect::MakeXYWH(x, y, w, h)); }
 
-static SkPaint paint(float r, float g, float b, float a) {
+static SkPaint paint(skb_ctx *s, float r, float g, float b, float a) {
     SkPaint p(SkColor4f{r, g, b, a});
     p.setAntiAlias(true);
+    mix(p, s->mode);
     return p;
 }
 
 /// The color, or the shader that is set at the opacity `a`.
 static SkPaint painting(skb_ctx *s, float r, float g, float b, float a) {
-    SkPaint p = paint(r, g, b, a);
+    SkPaint p = paint(s, r, g, b, a);
     if (s->shader) {
         p.setColor4f(SkColor4f{0, 0, 0, a});
         p.setShader(s->shader);
     }
-    if (s->isIn) p.setBlendMode(SkBlendMode::kSrcIn);
     return p;
 }
 
-extern "C" void skb_paint_in(skb_ctx *s, int isIn) { s->isIn = isIn != 0; }
+extern "C" void skb_paint_in(skb_ctx *s, int isIn) { s->mode = isIn ? SkBlendMode::kSrcIn : SkBlendMode::kSrcOver; }
+
+extern "C" void skb_blend(skb_ctx *s, int mode) {
+    s->mode = blendMode(mode);
+}
+
+extern "C" void skb_save_layer_blend(skb_ctx *s, float alpha, int mode) {
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, blendMode(mode));
+    s->canvas->saveLayer(nullptr, &p);
+}
+
+extern "C" int skb_offscreen_begin(skb_ctx *s, float x, float y, float w, float h, float spread) {
+    SkMatrix total = s->canvas->getTotalMatrix();
+    SkRect device = total.mapRect(SkRect::MakeXYWH(x, y, w, h)).makeOutset(spread, spread);
+    SkRect visible = SkRect::Make(s->canvas->getDeviceClipBounds()).makeOutset(spread, spread);
+    SkIRect pixels = device.roundOut();
+    // What is not seen goes to a pixel outside of the target.
+    if (!pixels.intersect(visible.roundOut()) || pixels.width() > 16384 || pixels.height() > 16384) pixels = SkIRect::MakeXYWH(-1, -1, 1, 1);
+    sk_sp<SkSurface> made = s->canvas->makeSurface(s->canvas->imageInfo().makeWH(pixels.width(), pixels.height()), &lcdProps);
+    if (!made) return 0;
+    made->getCanvas()->clear(SK_ColorTRANSPARENT);
+    SkMatrix placed = SkMatrix::Translate(-pixels.x(), -pixels.y());
+    placed.preConcat(total);
+    made->getCanvas()->setMatrix(placed);
+    s->offscreens.push_back({made, s->canvas, pixels.x(), pixels.y()});
+    s->canvas = made->getCanvas();
+    s->offsetX += pixels.x();
+    s->offsetY += pixels.y();
+    return 1;
+}
+
+extern "C" void skb_offscreen_end(skb_ctx *s, float sigma, const float *matrix, float alpha, int mode) {
+    if (s->offscreens.empty()) return;
+    skb_ctx::Offscreen open = s->offscreens.back();
+    s->offscreens.pop_back();
+    sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
+    s->canvas = open.parent;
+    s->offsetX -= open.x;
+    s->offsetY -= open.y;
+    if (!drawn) return;
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, blendMode(mode));
+    SkRect area = SkRect::MakeXYWH(open.x, open.y, drawn->width(), drawn->height());
+    // Blurred as far as the surface goes, with nothing beyond it, as Core Image blurs it.
+    if (sigma > 0) p.setImageFilter(SkImageFilters::Blur(sigma, sigma, SkTileMode::kDecal, nullptr, area));
+    if (matrix) p.setColorFilter(SkColorFilters::Matrix(matrix));
+    s->canvas->save();
+    s->canvas->resetMatrix();
+    s->canvas->drawImage(drawn, open.x, open.y, SkSamplingOptions(), &p);
+    s->canvas->restore();
+}
+
+extern "C" void skb_mask_begin(skb_ctx *s) {
+    SkPaint p;
+    p.setBlendMode(SkBlendMode::kDstIn);
+    s->canvas->saveLayer(nullptr, &p);
+}
 
 /// Mixed in sRGB, as CoreGraphics mixes them, whatever the space of the surface.
 static SkGradient::Interpolation interpolation() {
@@ -252,6 +365,7 @@ extern "C" void skb_save_layer_shadow(skb_ctx *s, float alpha, float x, float y,
                                       float sigma, float r, float g, float b, float a) {
     SkPaint p;
     p.setAlphaf(alpha);
+    mix(p, s->mode);
     p.setImageFilter(SkImageFilters::DropShadow(dx, dy, sigma, sigma, SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(), nullptr));
     SkRect bounds = SkRect::MakeXYWH(x, y, w, h);
     s->canvas->saveLayer(w > 0 && h > 0 ? &bounds : nullptr, &p);
@@ -275,11 +389,11 @@ extern "C" void skb_stroke(skb_ctx *s, float width, int cap, int join, float mit
 }
 
 extern "C" void skb_oval(skb_ctx *s, float x, float y, float w, float h, float r, float g, float b, float a) {
-    s->canvas->drawOval(SkRect::MakeXYWH(x, y, w, h), paint(r, g, b, a));
+    s->canvas->drawOval(SkRect::MakeXYWH(x, y, w, h), paint(s, r, g, b, a));
 }
 
 extern "C" void skb_line(skb_ctx *s, float x0, float y0, float x1, float y1, float width, int cap, float r, float g, float b, float a) {
-    SkPaint p = paint(r, g, b, a);
+    SkPaint p = paint(s, r, g, b, a);
     p.setStyle(SkPaint::kStroke_Style);
     p.setStrokeWidth(width);
     p.setStrokeCap(cap == 1 ? SkPaint::kRound_Cap : cap == 2 ? SkPaint::kSquare_Cap : SkPaint::kButt_Cap);
@@ -387,7 +501,7 @@ extern "C" int skb_text(skb_ctx *s, const char *utf8, size_t length, const char 
     // A line that does not fit is cut short by the text layout: the caller draws it so.
     if (line.width > w + 0.5f) return 0;
     float left = align == 1 ? x + (w - line.width) / 2 : align == 2 ? x + w - line.width : x;
-    SkPaint p = paint(r, g, b, a);
+    SkPaint p = paint(s, r, g, b, a);
     for (const SetLine::Run &run : line.runs) {
         SkFont font(run.face, run.size);
         font.setEdging(SkFont::Edging::kSubpixelAntiAlias);
@@ -428,7 +542,7 @@ extern "C" void skb_glyphs(skb_ctx *s, int font, const uint16_t *glyphs, const d
     points.resize(count);
     for (int i = 0; i < count; i++) points[i] = SkPoint::Make((float)positions[i * 2], (float)positions[i * 2 + 1]);
     s->canvas->drawGlyphs(SkSpan<const SkGlyphID>(glyphs, count), SkSpan<const SkPoint>(points.data(), count),
-                          SkPoint::Make(x, y), s->fonts[font - 1], paint(r, g, b, a));
+                          SkPoint::Make(x, y), s->fonts[font - 1], paint(s, r, g, b, a));
 }
 
 extern "C" void skb_finish(skb_ctx *s, int wait) {
@@ -511,7 +625,8 @@ extern "C" void skb_image_draw(skb_ctx *s, int image, float x, float y, float wi
     s->canvas->resetMatrix();
     SkPaint p;
     p.setAlphaf(alpha);
-    s->canvas->drawImageRect(found->second, SkRect::MakeXYWH(x, y, width, height), SkSamplingOptions(), &p);
+    mix(p, s->mode);
+    s->canvas->drawImageRect(found->second, SkRect::MakeXYWH(x - s->offsetX, y - s->offsetY, width, height), SkSamplingOptions(), &p);
     s->canvas->restore();
 }
 
@@ -535,6 +650,7 @@ extern "C" void skb_image_draw_part(skb_ctx *s, int image, int sx, int sy, int s
     SkPaint p;
     p.setAlphaf(alpha);
     p.setAntiAlias(antialias != 0);
+    mix(p, s->mode);
     // A stencil: the picture picks where the color goes, and how much of it.
     if (tintA >= 0) p.setColorFilter(SkColorFilters::Blend(SkColor4f{tintR, tintG, tintB, tintA}, nullptr, SkBlendMode::kSrcIn));
     SkRect area = SkRect::MakeXYWH(x, y, w, h);
@@ -578,6 +694,7 @@ extern "C" void skb_image_draw_nine(skb_ctx *s, int image, int left, int top, in
     SkCanvas::Lattice lattice{xDivs, yDivs, nullptr, 2, 2, nullptr, nullptr};
     SkPaint p;
     p.setAlphaf(alpha);
+    mix(p, s->mode);
     if (tintA >= 0) p.setColorFilter(SkColorFilters::Blend(SkColor4f{tintR, tintG, tintB, tintA}, nullptr, SkBlendMode::kSrcIn));
     s->canvas->drawImageLattice(picture, lattice, SkRect::MakeXYWH(x, y, w, h),
                                 quality == 0 ? SkFilterMode::kNearest : SkFilterMode::kLinear, &p);
@@ -647,6 +764,11 @@ void skb_image_draw_part(skb_ctx *, int, int, int, int, int, float, float, float
                          float, float, float) {}
 void skb_image_draw_nine(skb_ctx *, int, int, int, int, int, float, float, float, float, float, int, float, float, float, float) {}
 void skb_paint_in(skb_ctx *, int) {}
+void skb_blend(skb_ctx *, int) {}
+void skb_save_layer_blend(skb_ctx *, float, int) {}
+int skb_offscreen_begin(skb_ctx *, float, float, float, float, float) { return 0; }
+void skb_offscreen_end(skb_ctx *, float, const float *, float, int) {}
+void skb_mask_begin(skb_ctx *) {}
 void skb_image_free(skb_ctx *, int) {}
 int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
