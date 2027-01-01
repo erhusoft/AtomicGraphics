@@ -26,6 +26,19 @@
 #include "include/ports/SkTypeface_mac.h"
 #include <map>
 #include <string>
+#include <vector>
+
+/// A line of text set by CoreText, as Skia draws it: each run in its font, glyph by glyph.
+struct SetLine {
+    struct Run {
+        sk_sp<SkTypeface> face;
+        float size;
+        std::vector<SkGlyphID> glyphs;
+        std::vector<SkPoint> positions;
+    };
+    float width = 0, ascent = 0;
+    std::vector<Run> runs;
+};
 
 struct skb_ctx {
     id<MTLDevice> device;
@@ -35,6 +48,7 @@ struct skb_ctx {
     SkCanvas *canvas = nullptr;
     SkPathBuilder path;
     std::map<std::string, sk_sp<SkTypeface>> faces;
+    std::map<std::string, SetLine> lines;
     std::map<int, sk_sp<SkImage>> images;
     int nextImage = 1;
     id<CAMetalDrawable> drawable;
@@ -122,48 +136,111 @@ extern "C" void skb_clip(skb_ctx *s, int evenOdd, int antialias) {
     s->canvas->clipPath(s->path.snapshot(), antialias != 0);
 }
 
-static sk_sp<SkTypeface> face(skb_ctx *s, const char *name, int monospaced, float weight, int italic) {
-    std::string key = std::string(name ? name : "") + "|" + std::to_string(monospaced) + "|" + std::to_string(int(weight * 1000)) + "|" + std::to_string(italic);
-    auto found = s->faces.find(key);
-    if (found != s->faces.end()) return found->second;
-    CTFontRef font = nullptr;
+/// The font CoreText sets a text in: the named one, or the system's at `weight`, at its size.
+static CTFontRef makeFont(const char *name, int monospaced, float size, float weight, int italic) {
     if (name) {
         CFStringRef n = CFStringCreateWithCString(nullptr, name, kCFStringEncodingUTF8);
-        font = CTFontCreateWithName(n, 12, nullptr);
+        CTFontRef font = CTFontCreateWithName(n, size, nullptr);
         CFRelease(n);
-    } else {
-        CTFontRef ui = monospaced ? CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, 12, nullptr)
-                                  : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12, nullptr);
-        CFNumberRef w = CFNumberCreate(nullptr, kCFNumberFloatType, &weight);
-        const void *traitKeys[] = {kCTFontWeightTrait};
-        const void *traitValues[] = {w};
-        CFDictionaryRef traits = CFDictionaryCreate(nullptr, traitKeys, traitValues, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        const void *keys[] = {kCTFontTraitsAttribute};
-        const void *values[] = {traits};
-        CFDictionaryRef attributes = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes(attributes);
-        font = CTFontCreateCopyWithAttributes(ui, 12, nullptr, descriptor);
-        CFRelease(descriptor); CFRelease(attributes); CFRelease(traits); CFRelease(w); CFRelease(ui);
+        if (!italic) return font;
+        CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait);
+        if (!slanted) return font;
+        CFRelease(font);
+        return slanted;
     }
-    sk_sp<SkTypeface> result = SkMakeTypefaceFromCTFont(font);
+    CTFontRef ui = CTFontCreateUIFontForLanguage(monospaced ? kCTFontUIFontUserFixedPitch : kCTFontUIFontSystem, size, nullptr);
+    CFNumberRef w = CFNumberCreate(nullptr, kCFNumberFloatType, &weight);
+    float slant = italic ? 0.07f : 0;
+    CFNumberRef sl = CFNumberCreate(nullptr, kCFNumberFloatType, &slant);
+    const void *traitKeys[] = {kCTFontWeightTrait, kCTFontSlantTrait};
+    const void *traitValues[] = {w, sl};
+    CFDictionaryRef traits = CFDictionaryCreate(nullptr, traitKeys, traitValues, italic ? 2 : 1, &kCFTypeDictionaryKeyCallBacks,
+                                                &kCFTypeDictionaryValueCallBacks);
+    const void *keys[] = {kCTFontTraitsAttribute};
+    const void *values[] = {traits};
+    CFDictionaryRef attributes = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                    &kCFTypeDictionaryValueCallBacks);
+    CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes(attributes);
+    CTFontRef font = CTFontCreateCopyWithAttributes(ui, size, nullptr, descriptor);
+    CFRelease(descriptor); CFRelease(attributes); CFRelease(traits); CFRelease(sl); CFRelease(w); CFRelease(ui);
+    return font;
+}
+
+/// The typeface of Skia for a font CoreText set a run in, kept by its name and size.
+static sk_sp<SkTypeface> face(skb_ctx *s, CTFontRef font) {
+    CFStringRef name = CTFontCopyPostScriptName(font);
+    char buffer[256] = {0};
+    CFStringGetCString(name, buffer, sizeof buffer, kCFStringEncodingUTF8);
+    CFRelease(name);
+    std::string key = std::string(buffer) + "|" + std::to_string(int(CTFontGetSize(font) * 100));
+    auto found = s->faces.find(key);
+    if (found != s->faces.end()) return found->second;
+    sk_sp<SkTypeface> made = SkMakeTypefaceFromCTFont(font);
+    s->faces[key] = made;
+    return made;
+}
+
+/// The line CoreText sets, kept by its text and font; the kept lines are let go once there are too many.
+static const SetLine &setLine(skb_ctx *s, const char *utf8, size_t length, const char *fontName, int monospaced, float size,
+                              float weight, int italic) {
+    std::string key = std::string(fontName ? fontName : "") + "|" + std::to_string(monospaced) + "|" +
+        std::to_string(int(size * 100)) + "|" + std::to_string(int(weight * 1000)) + "|" + std::to_string(italic) + "|" +
+        std::string(utf8, length);
+    auto found = s->lines.find(key);
+    if (found != s->lines.end()) return found->second;
+    if (s->lines.size() > 4096) s->lines.clear();
+    SetLine set;
+    CTFontRef font = makeFont(fontName, monospaced, size, weight, italic);
+    CFStringRef string = CFStringCreateWithBytes(nullptr, (const UInt8 *)utf8, length, kCFStringEncodingUTF8, false);
+    if (string) {
+        const void *keys[] = {kCTFontAttributeName};
+        const void *values[] = {font};
+        CFDictionaryRef attributes = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                        &kCFTypeDictionaryValueCallBacks);
+        CFAttributedStringRef text = CFAttributedStringCreate(nullptr, string, attributes);
+        CTLineRef line = CTLineCreateWithAttributedString(text);
+        CGFloat ascent = 0, descent = 0, leading = 0;
+        set.width = (float)CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+        set.ascent = (float)ascent;
+        CFArrayRef runs = CTLineGetGlyphRuns(line);
+        for (CFIndex r = 0; r < CFArrayGetCount(runs); r++) {
+            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, r);
+            CFIndex count = CTRunGetGlyphCount(run);
+            if (count == 0) continue;
+            CTFontRef runFont = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+            if (!runFont) runFont = font;
+            SetLine::Run part;
+            part.face = face(s, runFont);
+            part.size = (float)CTFontGetSize(runFont);
+            std::vector<CGGlyph> glyphs(count);
+            std::vector<CGPoint> points(count);
+            CTRunGetGlyphs(run, CFRangeMake(0, 0), glyphs.data());
+            CTRunGetPositions(run, CFRangeMake(0, 0), points.data());
+            part.glyphs.assign(glyphs.begin(), glyphs.end());
+            for (const CGPoint &point : points) part.positions.push_back(SkPoint::Make((float)point.x, -(float)point.y));
+            set.runs.push_back(std::move(part));
+        }
+        CFRelease(line); CFRelease(text); CFRelease(attributes); CFRelease(string);
+    }
     CFRelease(font);
-    s->faces[key] = result;
-    return result;
+    return s->lines.emplace(key, std::move(set)).first->second;
 }
 
 extern "C" int skb_text(skb_ctx *s, const char *utf8, size_t length, const char *fontName, int monospaced, float size, float weight, int italic,
                          float x, float y, float w, float h, int align, float r, float g, float b, float a) {
-    SkFont font(face(s, fontName, monospaced, weight, italic), size);
-    font.setEdging(SkFont::Edging::kAntiAlias);
-    font.setSubpixel(true);
-    SkFontMetrics metrics;
-    font.getMetrics(&metrics);
-    float width = font.measureText(utf8, length, SkTextEncoding::kUTF8);
+    const SetLine &line = setLine(s, utf8, length, fontName, monospaced, size, weight, italic);
     // A line that does not fit is cut short by the text layout: the caller draws it so.
-    if (width > w + 0.5f) return 0;
-    float left = align == 1 ? x + (w - width) / 2 : align == 2 ? x + w - width : x;
-    float baseline = y - metrics.fAscent;
-    s->canvas->drawSimpleText(utf8, length, SkTextEncoding::kUTF8, left, baseline, font, paint(r, g, b, a));
+    if (line.width > w + 0.5f) return 0;
+    float left = align == 1 ? x + (w - line.width) / 2 : align == 2 ? x + w - line.width : x;
+    SkPaint p = paint(r, g, b, a);
+    for (const SetLine::Run &run : line.runs) {
+        SkFont font(run.face, run.size);
+        font.setEdging(SkFont::Edging::kAntiAlias);
+        font.setSubpixel(true);
+        font.setHinting(SkFontHinting::kNone);
+        s->canvas->drawGlyphs(SkSpan<const SkGlyphID>(run.glyphs), SkSpan<const SkPoint>(run.positions),
+                              SkPoint::Make(left, y + line.ascent), font, p);
+    }
     return 1;
 }
 
