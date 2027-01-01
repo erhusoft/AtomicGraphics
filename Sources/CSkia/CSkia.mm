@@ -15,6 +15,8 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypeface.h"
 #include "include/effects/SkDashPathEffect.h"
+#include "include/effects/SkGradient.h"
+#include "include/effects/SkImageFilters.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkImageGanesh.h"
@@ -49,6 +51,7 @@ struct skb_ctx {
     SkPathBuilder path;
     std::map<std::string, sk_sp<SkTypeface>> faces;
     std::map<std::string, SetLine> lines;
+    sk_sp<SkShader> shader;
     std::map<int, sk_sp<SkImage>> images;
     int nextImage = 1;
     id<CAMetalDrawable> drawable;
@@ -102,14 +105,73 @@ static SkPaint paint(float r, float g, float b, float a) {
     return p;
 }
 
+/// The color, or the shader that is set at the opacity `a`.
+static SkPaint painting(skb_ctx *s, float r, float g, float b, float a) {
+    if (!s->shader) return paint(r, g, b, a);
+    SkPaint p(SkColor4f{0, 0, 0, a});
+    p.setShader(s->shader);
+    p.setAntiAlias(true);
+    return p;
+}
+
+/// A gradient as Skia takes it, mixed in sRGB without premultiplying, as CoreGraphics does, and going on with its end
+/// colors beyond them.
+struct Gradient {
+    std::vector<SkColor4f> colors;
+    std::vector<float> locations;
+    SkGradient make() const {
+        return SkGradient(SkGradient::Colors(SkSpan<const SkColor4f>(colors), SkSpan<const float>(locations), SkTileMode::kClamp,
+                                             SkColorSpace::MakeSRGB()),
+                          SkGradient::Interpolation());
+    }
+};
+
+static Gradient gradient(const float *colors, const float *locations, int count) {
+    Gradient made;
+    for (int i = 0; i < count; i++) {
+        made.colors.push_back(SkColor4f{colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2], colors[i * 4 + 3]});
+        made.locations.push_back(locations[i]);
+    }
+    return made;
+}
+
+extern "C" void skb_shader_linear(skb_ctx *s, float x0, float y0, float x1, float y1, const float *colors,
+                                  const float *locations, int count) {
+    SkPoint points[2] = {{x0, y0}, {x1, y1}};
+    s->shader = SkShaders::LinearGradient(points, gradient(colors, locations, count).make());
+}
+
+extern "C" void skb_shader_radial(skb_ctx *s, float cx, float cy, float r0, float r1, float heightScale, const float *colors,
+                                  const float *locations, int count) {
+    SkMatrix squeeze = SkMatrix::Translate(0, cy) * SkMatrix::Scale(1, heightScale) * SkMatrix::Translate(0, -cy);
+    s->shader = SkShaders::TwoPointConicalGradient({cx, cy}, r0, {cx, cy}, r1, gradient(colors, locations, count).make(),
+                                                   heightScale == 1 ? nullptr : &squeeze);
+}
+
+extern "C" void skb_shader_conic(skb_ctx *s, float cx, float cy, float angle, const float *colors, const float *locations,
+                                 int count) {
+    SkMatrix turn = SkMatrix::Translate(cx, cy) * SkMatrix::RotateRad(angle) * SkMatrix::Translate(-cx, -cy);
+    s->shader = SkShaders::SweepGradient({cx, cy}, gradient(colors, locations, count).make(), &turn);
+}
+
+extern "C" void skb_shader_clear(skb_ctx *s) { s->shader.reset(); }
+
+extern "C" void skb_save_layer_shadow(skb_ctx *s, float alpha, float dx, float dy, float sigma, float r, float g, float b,
+                                      float a) {
+    SkPaint p;
+    p.setAlphaf(alpha);
+    p.setImageFilter(SkImageFilters::DropShadow(dx, dy, sigma, sigma, SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(), nullptr));
+    s->canvas->saveLayer(nullptr, &p);
+}
+
 extern "C" void skb_fill(skb_ctx *s, int evenOdd, float r, float g, float b, float a) {
     s->path.setFillType(evenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
-    s->canvas->drawPath(s->path.snapshot(), paint(r, g, b, a));
+    s->canvas->drawPath(s->path.snapshot(), painting(s, r, g, b, a));
 }
 
 extern "C" void skb_stroke(skb_ctx *s, float width, int cap, int join, float miter, const float *dash, int dashCount,
                            float phase, float r, float g, float b, float a) {
-    SkPaint p = paint(r, g, b, a);
+    SkPaint p = painting(s, r, g, b, a);
     p.setStyle(SkPaint::kStroke_Style);
     p.setStrokeWidth(width);
     p.setStrokeCap(cap == 1 ? SkPaint::kRound_Cap : cap == 2 ? SkPaint::kSquare_Cap : SkPaint::kButt_Cap);
@@ -349,6 +411,11 @@ int skb_read(skb_ctx *, void *, size_t) { return 0; }
 void skb_save(skb_ctx *) {}
 void skb_restore(skb_ctx *) {}
 void skb_save_layer(skb_ctx *, float) {}
+void skb_save_layer_shadow(skb_ctx *, float, float, float, float, float, float, float, float) {}
+void skb_shader_linear(skb_ctx *, float, float, float, float, const float *, const float *, int) {}
+void skb_shader_radial(skb_ctx *, float, float, float, float, float, const float *, const float *, int) {}
+void skb_shader_conic(skb_ctx *, float, float, float, const float *, const float *, int) {}
+void skb_shader_clear(skb_ctx *) {}
 void skb_concat(skb_ctx *, double, double, double, double, double, double) {}
 void skb_path_reset(skb_ctx *) {}
 void skb_path_move(skb_ctx *, float, float) {}

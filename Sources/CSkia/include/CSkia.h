@@ -36,6 +36,9 @@ void skb_save(skb_ctx *);
 void skb_restore(skb_ctx *);
 /// Draws what follows apart and puts it in at `alpha`, when it is restored.
 void skb_save_layer(skb_ctx *, float alpha);
+/// As `skb_save_layer`, with a shadow of what is drawn, moved by dx, dy and blurred by `sigma`, in the coordinates there
+/// are; the color is RGBA, not premultiplied.
+void skb_save_layer_shadow(skb_ctx *, float alpha, float dx, float dy, float sigma, float r, float g, float b, float a);
 void skb_concat(skb_ctx *, double a, double b, double c, double d, double tx, double ty);
 
 /// The path that the next fill, stroke or clip uses.
@@ -47,6 +50,17 @@ void skb_path_cubic(skb_ctx *, float c1x, float c1y, float c2x, float c2y, float
 void skb_path_close(skb_ctx *);
 void skb_path_oval(skb_ctx *, float x, float y, float w, float h);
 
+/// What the next fills and strokes paint instead of their color, until `skb_shader_clear`: a gradient of `count` colors
+/// (RGBA, not premultiplied, mixed so) at `locations` in [0, 1], that goes on with its end colors beyond them.
+void skb_shader_linear(skb_ctx *, float x0, float y0, float x1, float y1, const float *colors, const float *locations, int count);
+/// Around `cx`, `cy` from `r0` to `r1`, in ellipses `heightScale` times as tall as they are wide.
+void skb_shader_radial(skb_ctx *, float cx, float cy, float r0, float r1, float heightScale, const float *colors,
+                       const float *locations, int count);
+/// Turning clockwise on screen around `cx`, `cy` from `angle` radians.
+void skb_shader_conic(skb_ctx *, float cx, float cy, float angle, const float *colors, const float *locations, int count);
+void skb_shader_clear(skb_ctx *);
+
+/// Fills the path with the color, or with the shader at the opacity `a`.
 void skb_fill(skb_ctx *, int evenOdd, float r, float g, float b, float a);
 /// cap and join: 0 butt or miter, 1 round, 2 square or bevel.
 void skb_stroke(skb_ctx *, float width, int cap, int join, float miter, const float *dash, int dashCount, float phase,
