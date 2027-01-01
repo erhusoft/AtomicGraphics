@@ -35,7 +35,7 @@ int skb_read(skb_ctx *, void *rgba, size_t rowBytes);
 
 /// A surface that keeps what is drawn in it from one frame to the next, of `width` by `height` pixels; 0 when it cannot
 /// be made. Each window has its own, in the context they share.
-int skb_back_make(skb_ctx *, int width, int height);
+int skb_back_make(skb_ctx *, int width, int height, int space);
 void skb_back_free(skb_ctx *, int back);
 /// Starts drawing in a kept surface, over what it has, at `scale`. Returns 0 when there is no such surface.
 int skb_back_begin(skb_ctx *, int back, double scale);
@@ -99,9 +99,10 @@ int skb_text(skb_ctx *, const char *utf8, size_t length, const char *fontName, i
              int italic, float x, float y, float w, float h, int align, float r, float g, float b, float a);
 
 /// Keeps premultiplied RGBA pixels as a texture; returns its number, or 0.
-int skb_image_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes);
+/// `space`, here and below: 0 sRGB, 1 Display P3.
+int skb_image_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes, int space);
 /// As `skb_image_make`, for a picture that may be drawn smaller: it keeps its smaller sizes too.
-int skb_picture_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes);
+int skb_picture_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes, int space);
 /// Draws a kept texture at a place in pixels of the surface, under the clip that is set.
 void skb_image_draw(skb_ctx *, int image, float x, float y, float width, float height, float alpha);
 /// Draws a kept texture in the rectangle x, y, w, h of the coordinates there are, under the clip that is set; quality 0

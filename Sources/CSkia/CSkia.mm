@@ -94,8 +94,14 @@ extern "C" void skb_begin(skb_ctx *s, double scale, float r, float g, float b, f
     s->canvas->clear(SkColor4f{r, g, b, a});
     s->canvas->scale(scale, scale);
 }
-extern "C" int skb_back_make(skb_ctx *s, int width, int height) {
-    SkImageInfo info = SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+/// The color space `space` names: 0 sRGB, 1 Display P3.
+static sk_sp<SkColorSpace> colorSpace(int space) {
+    static sk_sp<SkColorSpace> p3 = SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, SkNamedGamut::kDisplayP3);
+    return space == 1 ? p3 : SkColorSpace::MakeSRGB();
+}
+
+extern "C" int skb_back_make(skb_ctx *s, int width, int height, int space) {
+    SkImageInfo info = SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, kPremul_SkAlphaType, colorSpace(space));
     sk_sp<SkSurface> made = SkSurfaces::RenderTarget(s->context.get(), skgpu::Budgeted::kYes, info, 1,
                                                      kTopLeft_GrSurfaceOrigin, &lcdProps);
     if (!made) return 0;
@@ -133,7 +139,8 @@ extern "C" int skb_back_show(skb_ctx *s, int back, void *metalLayer, void *bgra,
     info.fTexture.retain((__bridge GrMTLHandle)drawable.texture);
     GrBackendRenderTarget target = GrBackendRenderTargets::MakeMtl((int)drawable.texture.width, (int)drawable.texture.height, info);
     sk_sp<SkSurface> shown = SkSurfaces::WrapBackendRenderTarget(s->context.get(), target, kTopLeft_GrSurfaceOrigin,
-                                                                 kBGRA_8888_SkColorType, SkColorSpace::MakeSRGB(), &lcdProps);
+                                                                 kBGRA_8888_SkColorType, found->second->imageInfo().refColorSpace(),
+                                                                 &lcdProps);
     if (!shown) return 0;
     SkPaint copy;
     copy.setBlendMode(SkBlendMode::kSrc);
@@ -185,6 +192,13 @@ static SkPaint painting(skb_ctx *s, float r, float g, float b, float a) {
     return p;
 }
 
+/// Mixed in sRGB, as CoreGraphics mixes them, whatever the space of the surface.
+static SkGradient::Interpolation interpolation() {
+    SkGradient::Interpolation mixed;
+    mixed.fColorSpace = SkGradient::Interpolation::ColorSpace::kSRGB;
+    return mixed;
+}
+
 /// A gradient as Skia takes it, mixed in sRGB without premultiplying, as CoreGraphics does, and going on with its end
 /// colors beyond them.
 struct Gradient {
@@ -193,7 +207,7 @@ struct Gradient {
     SkGradient make() const {
         return SkGradient(SkGradient::Colors(SkSpan<const SkColor4f>(colors), SkSpan<const float>(locations), SkTileMode::kClamp,
                                              SkColorSpace::MakeSRGB()),
-                          SkGradient::Interpolation());
+                          interpolation());
     }
 };
 
@@ -463,8 +477,8 @@ extern "C" void skb_present(skb_ctx *s) {
     s->drawable = nil;
 }
 
-extern "C" int skb_image_make(skb_ctx *s, const void *rgba, int width, int height, size_t rowBytes) {
-    SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+extern "C" int skb_image_make(skb_ctx *s, const void *rgba, int width, int height, size_t rowBytes, int space) {
+    SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, colorSpace(space));
     sk_sp<SkImage> raster = SkImages::RasterFromPixmapCopy(SkPixmap(info, rgba, rowBytes));
     if (!raster) return 0;
     sk_sp<SkImage> texture = SkImages::TextureFromImage(s->context.get(), raster.get());
@@ -473,8 +487,8 @@ extern "C" int skb_image_make(skb_ctx *s, const void *rgba, int width, int heigh
     return id;
 }
 
-extern "C" int skb_picture_make(skb_ctx *s, const void *rgba, int width, int height, size_t rowBytes) {
-    SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+extern "C" int skb_picture_make(skb_ctx *s, const void *rgba, int width, int height, size_t rowBytes, int space) {
+    SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, colorSpace(space));
     sk_sp<SkImage> raster = SkImages::RasterFromPixmapCopy(SkPixmap(info, rgba, rowBytes));
     if (!raster) return 0;
     sk_sp<SkImage> texture = SkImages::TextureFromImage(s->context.get(), raster.get(), skgpu::Mipmapped::kYes);
@@ -539,7 +553,7 @@ int skb_begin_drawable(skb_ctx *, void *, double, float, float, float, float) { 
 void skb_finish(skb_ctx *, int) {}
 void skb_present(skb_ctx *) {}
 void skb_present_read(skb_ctx *, void *, size_t) {}
-int skb_back_make(skb_ctx *, int, int) { return 0; }
+int skb_back_make(skb_ctx *, int, int, int) { return 0; }
 void skb_back_free(skb_ctx *, int) {}
 int skb_back_begin(skb_ctx *, int, double) { return 0; }
 int skb_back_show(skb_ctx *, int, void *, void *, size_t) { return 0; }
@@ -570,11 +584,11 @@ void skb_line(skb_ctx *, float, float, float, float, float, int, float, float, f
 void skb_clip(skb_ctx *, int, int) {}
 int skb_text(skb_ctx *, const char *, size_t, const char *, int, float, float, int, float, float, float, float, int,
              float, float, float, float) { return 0; }
-int skb_image_make(skb_ctx *, const void *, int, int, size_t) { return 0; }
+int skb_image_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 void skb_image_draw(skb_ctx *, int, float, float, float, float, float) {}
 void skb_image_draw_in(skb_ctx *, int, float, float, float, float, float, int) {}
 void skb_image_free(skb_ctx *, int) {}
-int skb_picture_make(skb_ctx *, const void *, int, int, size_t) { return 0; }
+int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
 void skb_glyphs(skb_ctx *, int, const uint16_t *, const double *, int, float, float, float, float, float, float) {}
 }
