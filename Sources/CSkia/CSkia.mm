@@ -128,6 +128,7 @@ struct skb_ctx {
         sk_sp<SkSurface> surface;
         SkCanvas *parent;
         int x, y;
+        bool clipped;
     };
     std::vector<Offscreen> offscreens;
     /// Where the surface drawn in is in the pixels of the one shown.
@@ -286,43 +287,107 @@ extern "C" void skb_save_layer_blend(skb_ctx *s, float alpha, int mode) {
 extern "C" int skb_offscreen_begin(skb_ctx *s, float x, float y, float w, float h, float spread, int clips) {
     SkMatrix total = s->canvas->getTotalMatrix();
     SkRect visible = SkRect::Make(s->canvas->getDeviceClipBounds()).makeOutset(spread, spread);
-    SkIRect pixels = clips == 2 ? visible.roundOut() : total.mapRect(SkRect::MakeXYWH(x, y, w, h)).makeOutset(spread, spread).roundOut();
+    SkIRect visiblePixels = visible.roundOut();
+    SkIRect devicePixels = total.mapRect(SkRect::MakeXYWH(x, y, w, h)).makeOutset(spread, spread).roundOut();
+    SkIRect pixels = clips == 2 ? visiblePixels : devicePixels;
+    bool clipped = clips == 2;
+    if (clips == 1) {
+        if (!visiblePixels.contains(devicePixels)) clipped = true;
+        if (!pixels.intersect(visiblePixels)) { pixels = SkIRect::MakeXYWH(-1, -1, 1, 1); clipped = true; }
+    }
     // What is not seen goes to a pixel outside of the target.
-    if ((clips == 1 && !pixels.intersect(visible.roundOut())) || pixels.isEmpty() || pixels.width() > 16384 || pixels.height() > 16384)
+    if (pixels.isEmpty() || pixels.width() > 16384 || pixels.height() > 16384) {
         pixels = SkIRect::MakeXYWH(-1, -1, 1, 1);
+        clipped = true;
+    }
     sk_sp<SkSurface> made = s->canvas->makeSurface(s->canvas->imageInfo().makeWH(pixels.width(), pixels.height()), &lcdProps);
     if (!made) return 0;
     made->getCanvas()->clear(SK_ColorTRANSPARENT);
     SkMatrix placed = SkMatrix::Translate(-pixels.x(), -pixels.y());
     placed.preConcat(total);
     made->getCanvas()->setMatrix(placed);
-    s->offscreens.push_back({made, s->canvas, pixels.x(), pixels.y()});
+    s->offscreens.push_back({made, s->canvas, pixels.x(), pixels.y(), clipped});
     s->canvas = made->getCanvas();
     s->offsetX += pixels.x();
     s->offsetY += pixels.y();
     return 1;
 }
 
-extern "C" void skb_offscreen_end(skb_ctx *s, float sigma, const float *matrix, float alpha, int mode) {
-    if (s->offscreens.empty()) return;
+static int keepImage(skb_ctx *s, sk_sp<SkImage> image, int x, int y, float *outX, float *outY, float *outW, float *outH) {
+    if (!image) return 0;
+    int id = s->nextImage++;
+    s->images[id] = image;
+    if (outX) *outX = (float)(x + s->offsetX);
+    if (outY) *outY = (float)(y + s->offsetY);
+    if (outW) *outW = (float)image->width();
+    if (outH) *outH = (float)image->height();
+    return id;
+}
+
+static void drawResult(skb_ctx *s, sk_sp<SkImage> image, int x, int y, float alpha, int mode) {
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, blendMode(mode));
+    s->canvas->save();
+    s->canvas->resetMatrix();
+    s->canvas->drawImage(image, x, y, SkSamplingOptions(), &p);
+    s->canvas->restore();
+}
+
+extern "C" int skb_offscreen_end_keep(skb_ctx *s, float sigma, const float *matrix, float alpha, int mode,
+                                      float *outX, float *outY, float *outW, float *outH) {
+    if (s->offscreens.empty()) return 0;
     skb_ctx::Offscreen open = s->offscreens.back();
     s->offscreens.pop_back();
     sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
     s->canvas = open.parent;
     s->offsetX -= open.x;
     s->offsetY -= open.y;
-    if (!drawn) return;
-    SkPaint p;
-    p.setAlphaf(alpha);
-    mix(p, blendMode(mode));
-    SkRect area = SkRect::MakeXYWH(open.x, open.y, drawn->width(), drawn->height());
-    // Blurred as far as the surface goes, with nothing beyond it, as Core Image blurs it.
-    if (sigma > 0) p.setImageFilter(SkImageFilters::Blur(sigma, sigma, SkTileMode::kDecal, nullptr, area));
-    if (matrix) p.setColorFilter(SkColorFilters::Matrix(matrix));
-    s->canvas->save();
-    s->canvas->resetMatrix();
-    s->canvas->drawImage(drawn, open.x, open.y, SkSamplingOptions(), &p);
-    s->canvas->restore();
+    if (!drawn) return 0;
+    if (open.clipped || (!outX && !outY)) {
+        SkPaint p;
+        p.setAlphaf(alpha);
+        mix(p, blendMode(mode));
+        SkRect area = SkRect::MakeXYWH(open.x, open.y, drawn->width(), drawn->height());
+        if (sigma > 0) p.setImageFilter(SkImageFilters::Blur(sigma, sigma, SkTileMode::kDecal, nullptr, area));
+        if (matrix) p.setColorFilter(SkColorFilters::Matrix(matrix));
+        s->canvas->save();
+        s->canvas->resetMatrix();
+        s->canvas->drawImage(drawn, open.x, open.y, SkSamplingOptions(), &p);
+        s->canvas->restore();
+        return 0;
+    }
+    sk_sp<SkImage> result = drawn;
+    if (sigma > 0 || matrix) {
+        sk_sp<SkSurface> filtered = open.surface->makeSurface(open.surface->imageInfo());
+        if (!filtered) {
+            SkPaint p;
+            p.setAlphaf(alpha);
+            mix(p, blendMode(mode));
+            SkRect area = SkRect::MakeXYWH(open.x, open.y, drawn->width(), drawn->height());
+            if (sigma > 0) p.setImageFilter(SkImageFilters::Blur(sigma, sigma, SkTileMode::kDecal, nullptr, area));
+            if (matrix) p.setColorFilter(SkColorFilters::Matrix(matrix));
+            s->canvas->save();
+            s->canvas->resetMatrix();
+            s->canvas->drawImage(drawn, open.x, open.y, SkSamplingOptions(), &p);
+            s->canvas->restore();
+            return 0;
+        }
+        filtered->getCanvas()->clear(SK_ColorTRANSPARENT);
+        SkPaint fp;
+        SkRect area = SkRect::MakeWH(drawn->width(), drawn->height());
+        if (sigma > 0) fp.setImageFilter(SkImageFilters::Blur(sigma, sigma, SkTileMode::kDecal, nullptr, area));
+        if (matrix) fp.setColorFilter(SkColorFilters::Matrix(matrix));
+        filtered->getCanvas()->drawImage(drawn, 0, 0, SkSamplingOptions(), &fp);
+        result = filtered->makeImageSnapshot();
+    }
+    if (!result) return 0;
+    drawResult(s, result, open.x, open.y, alpha, mode);
+    return keepImage(s, result, open.x, open.y, outX, outY, outW, outH);
+}
+
+extern "C" void skb_offscreen_end(skb_ctx *s, float sigma, const float *matrix, float alpha, int mode) {
+    skb_offscreen_end_keep(s, sigma, matrix, alpha, mode, nullptr, nullptr, nullptr, nullptr);
 }
 
 static sk_sp<SkRuntimeEffect> thresholdEffect() {
@@ -352,9 +417,9 @@ static sk_sp<SkRuntimeEffect> thresholdEffect() {
     return made;
 }
 
-extern "C" void skb_offscreen_end_threshold(skb_ctx *s, float low, float high, float r, float g, float b, float a, float alpha,
-                                            int mode) {
-    if (s->offscreens.empty()) return;
+extern "C" int skb_offscreen_end_threshold_keep(skb_ctx *s, float low, float high, float r, float g, float b, float a,
+                                                float alpha, int mode, float *outX, float *outY, float *outW, float *outH) {
+    if (s->offscreens.empty()) return 0;
     skb_ctx::Offscreen open = s->offscreens.back();
     s->offscreens.pop_back();
     sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
@@ -362,35 +427,56 @@ extern "C" void skb_offscreen_end_threshold(skb_ctx *s, float low, float high, f
     s->offsetX -= open.x;
     s->offsetY -= open.y;
     sk_sp<SkRuntimeEffect> effect = thresholdEffect();
-    if (!drawn || !effect) return;
+    if (!drawn || !effect) return 0;
     SkRuntimeShaderBuilder builder(effect);
     builder.child("child") = drawn->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kNearest));
     builder.uniform("low") = low;
     builder.uniform("high") = high;
     sk_sp<SkShader> shader = builder.makeShader();
-    if (!shader) return;
+    if (!shader) return 0;
+    sk_sp<SkColorFilter> tint = SkColorFilters::Blend(SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(), SkBlendMode::kSrcIn);
+    if (!open.clipped && (outX || outY)) {
+        if (sk_sp<SkSurface> filtered = open.surface->makeSurface(open.surface->imageInfo())) {
+            filtered->getCanvas()->clear(SK_ColorTRANSPARENT);
+            SkPaint fp;
+            fp.setShader(shader);
+            fp.setColorFilter(tint);
+            filtered->getCanvas()->drawRect(SkRect::MakeWH(drawn->width(), drawn->height()), fp);
+            if (sk_sp<SkImage> result = filtered->makeImageSnapshot()) {
+                drawResult(s, result, open.x, open.y, alpha, mode);
+                return keepImage(s, result, open.x, open.y, outX, outY, outW, outH);
+            }
+        }
+    }
     SkPaint p;
     p.setAlphaf(alpha);
     mix(p, blendMode(mode));
     p.setShader(shader);
-    p.setColorFilter(SkColorFilters::Blend(SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(), SkBlendMode::kSrcIn));
+    p.setColorFilter(tint);
     s->canvas->save();
     s->canvas->resetMatrix();
     s->canvas->translate(open.x, open.y);
     s->canvas->drawRect(SkRect::MakeWH(drawn->width(), drawn->height()), p);
     s->canvas->restore();
+    return 0;
 }
 
-extern "C" void skb_offscreen_end_shadow(skb_ctx *s, float dx, float dy, float sigma, float r, float g, float b, float a,
-                                         int shadowBlend, int options, float alpha, int mode) {
-    if (s->offscreens.empty()) return;
+extern "C" void skb_offscreen_end_threshold(skb_ctx *s, float low, float high, float r, float g, float b, float a, float alpha,
+                                            int mode) {
+    skb_offscreen_end_threshold_keep(s, low, high, r, g, b, a, alpha, mode, nullptr, nullptr, nullptr, nullptr);
+}
+
+extern "C" int skb_offscreen_end_shadow_keep(skb_ctx *s, float dx, float dy, float sigma, float r, float g, float b, float a,
+                                             int shadowBlend, int options, float alpha, int mode,
+                                             float *outX, float *outY, float *outW, float *outH) {
+    if (s->offscreens.empty()) return 0;
     skb_ctx::Offscreen open = s->offscreens.back();
     s->offscreens.pop_back();
     sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
     s->canvas = open.parent;
     s->offsetX -= open.x;
     s->offsetY -= open.y;
-    if (!drawn) return;
+    if (!drawn) return 0;
     bool above = (options & 1) != 0, only = (options & 2) != 0, inverted = (options & 4) != 0;
     SkRect rect = SkRect::MakeWH(drawn->width(), drawn->height());
     sk_sp<SkColorFilter> tint = SkColorFilters::Blend(SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(),
@@ -400,6 +486,28 @@ extern "C" void skb_offscreen_end_shadow(skb_ctx *s, float dx, float dy, float s
     if (sigma > 0) cast = SkImageFilters::Blur(sigma, sigma, inverted ? SkTileMode::kClamp : SkTileMode::kDecal, cast);
     if (dx != 0 || dy != 0) cast = SkImageFilters::Offset(dx, dy, cast);
     cast = SkImageFilters::Crop(rect, SkTileMode::kDecal, cast);
+    if (!open.clipped && (outX || outY)) {
+        if (sk_sp<SkSurface> filtered = open.surface->makeSurface(open.surface->imageInfo())) {
+            SkCanvas *fc = filtered->getCanvas();
+            fc->clear(SK_ColorTRANSPARENT);
+            SkPaint sp;
+            sp.setImageFilter(cast);
+            if (only) {
+                fc->drawImage(drawn, 0, 0, SkSamplingOptions(), &sp);
+            } else if (above) {
+                fc->drawImage(drawn, 0, 0, SkSamplingOptions(), nullptr);
+                mix(sp, blendMode(shadowBlend));
+                fc->drawImage(drawn, 0, 0, SkSamplingOptions(), &sp);
+            } else {
+                fc->drawImage(drawn, 0, 0, SkSamplingOptions(), &sp);
+                fc->drawImage(drawn, 0, 0, SkSamplingOptions(), nullptr);
+            }
+            if (sk_sp<SkImage> result = filtered->makeImageSnapshot()) {
+                drawResult(s, result, open.x, open.y, alpha, mode);
+                return keepImage(s, result, open.x, open.y, outX, outY, outW, outH);
+            }
+        }
+    }
     s->canvas->save();
     s->canvas->resetMatrix();
     s->canvas->translate(open.x, open.y);
@@ -431,6 +539,12 @@ extern "C" void skb_offscreen_end_shadow(skb_ctx *s, float dx, float dy, float s
         if (layered) s->canvas->restore();
     }
     s->canvas->restore();
+    return 0;
+}
+
+extern "C" void skb_offscreen_end_shadow(skb_ctx *s, float dx, float dy, float sigma, float r, float g, float b, float a,
+                                         int shadowBlend, int options, float alpha, int mode) {
+    skb_offscreen_end_shadow_keep(s, dx, dy, sigma, r, g, b, a, shadowBlend, options, alpha, mode, nullptr, nullptr, nullptr, nullptr);
 }
 
 extern "C" void skb_offscreen_end_projected(skb_ctx *s, const double *affine, double xPerspective, double yPerspective,
@@ -953,8 +1067,11 @@ void skb_save_layer_blend(skb_ctx *, float, int) {}
 int skb_offscreen_begin(skb_ctx *, float, float, float, float, float, int) { return 0; }
 void skb_offscreen_end_projected(skb_ctx *, const double *, double, double, double, double, double, float, int) {}
 void skb_offscreen_end(skb_ctx *, float, const float *, float, int) {}
+int skb_offscreen_end_keep(skb_ctx *, float, const float *, float, int, float *, float *, float *, float *) { return 0; }
 void skb_offscreen_end_threshold(skb_ctx *, float, float, float, float, float, float, float, int) {}
+int skb_offscreen_end_threshold_keep(skb_ctx *, float, float, float, float, float, float, float, int, float *, float *, float *, float *) { return 0; }
 void skb_offscreen_end_shadow(skb_ctx *, float, float, float, float, float, float, float, int, int, float, int) {}
+int skb_offscreen_end_shadow_keep(skb_ctx *, float, float, float, float, float, float, float, int, int, float, int, float *, float *, float *, float *) { return 0; }
 void skb_mask_begin(skb_ctx *) {}
 void skb_clip_mask_end(skb_ctx *) {}
 void skb_image_free(skb_ctx *, int) {}
