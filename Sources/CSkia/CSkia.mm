@@ -31,6 +31,10 @@
 #include <vector>
 
 /// A line of text set by CoreText, as Skia draws it: each run in its font, glyph by glyph.
+/// Letters smoothed as CoreGraphics smooths them, which makes their strokes a little heavier: Skia asks CoreText for
+/// them so when the pixels have an order. It is gray, as macOS smooths them now.
+static const SkSurfaceProps lcdProps(0, kRGB_H_SkPixelGeometry);
+
 struct SetLine {
     struct Run {
         sk_sp<SkTypeface> face;
@@ -50,6 +54,9 @@ struct skb_ctx {
     SkCanvas *canvas = nullptr;
     SkPathBuilder path;
     std::map<std::string, sk_sp<SkTypeface>> faces;
+    /// The fonts given out by `skb_font`, from 1, and their keys.
+    std::vector<SkFont> fonts;
+    std::map<std::string, int> fontIDs;
     std::map<std::string, SetLine> lines;
     sk_sp<SkShader> shader;
     std::map<int, sk_sp<SkImage>> images;
@@ -69,7 +76,7 @@ extern "C" skb_ctx *skb_create(int width, int height, int msaa) {
     s->context = GrDirectContexts::MakeMetal(backend);
     if (!s->context) { delete s; return nullptr; }
     SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-    s->surface = SkSurfaces::RenderTarget(s->context.get(), skgpu::Budgeted::kNo, info, msaa, kTopLeft_GrSurfaceOrigin, nullptr);
+    s->surface = SkSurfaces::RenderTarget(s->context.get(), skgpu::Budgeted::kNo, info, msaa, kTopLeft_GrSurfaceOrigin, &lcdProps);
     if (!s->surface) { delete s; return nullptr; }
     s->canvas = s->surface->getCanvas();
     return s;
@@ -297,13 +304,45 @@ extern "C" int skb_text(skb_ctx *s, const char *utf8, size_t length, const char 
     SkPaint p = paint(r, g, b, a);
     for (const SetLine::Run &run : line.runs) {
         SkFont font(run.face, run.size);
-        font.setEdging(SkFont::Edging::kAntiAlias);
+        font.setEdging(SkFont::Edging::kSubpixelAntiAlias);
         font.setSubpixel(true);
         font.setHinting(SkFontHinting::kNone);
         s->canvas->drawGlyphs(SkSpan<const SkGlyphID>(run.glyphs), SkSpan<const SkPoint>(run.positions),
                               SkPoint::Make(left, y + line.ascent), font, p);
     }
     return 1;
+}
+
+extern "C" int skb_font(skb_ctx *s, const void *ctFont) {
+    CTFontRef font = (CTFontRef)ctFont;
+    if (!font) return 0;
+    CFStringRef name = CTFontCopyPostScriptName(font);
+    char buffer[256] = {0};
+    CFStringGetCString(name, buffer, sizeof buffer, kCFStringEncodingUTF8);
+    CFRelease(name);
+    std::string key = std::string(buffer) + "|" + std::to_string(int(CTFontGetSize(font) * 100));
+    auto found = s->fontIDs.find(key);
+    if (found != s->fontIDs.end()) return found->second;
+    sk_sp<SkTypeface> typeface = face(s, font);
+    if (!typeface) return 0;
+    SkFont made(typeface, (float)CTFontGetSize(font));
+    made.setEdging(SkFont::Edging::kSubpixelAntiAlias);
+    made.setSubpixel(true);
+    made.setHinting(SkFontHinting::kNone);
+    s->fonts.push_back(made);
+    int id = (int)s->fonts.size();
+    s->fontIDs[key] = id;
+    return id;
+}
+
+extern "C" void skb_glyphs(skb_ctx *s, int font, const uint16_t *glyphs, const double *positions, int count, float x, float y,
+                           float r, float g, float b, float a) {
+    if (font < 1 || font > (int)s->fonts.size() || count <= 0) return;
+    static thread_local std::vector<SkPoint> points;
+    points.resize(count);
+    for (int i = 0; i < count; i++) points[i] = SkPoint::Make((float)positions[i * 2], (float)positions[i * 2 + 1]);
+    s->canvas->drawGlyphs(SkSpan<const SkGlyphID>(glyphs, count), SkSpan<const SkPoint>(points.data(), count),
+                          SkPoint::Make(x, y), s->fonts[font - 1], paint(r, g, b, a));
 }
 
 extern "C" void skb_finish(skb_ctx *s, int wait) {
@@ -338,7 +377,7 @@ extern "C" int skb_begin_drawable(skb_ctx *s, void *metalLayer, double scale, fl
     int w = (int)drawable.texture.width, h = (int)drawable.texture.height;
     GrBackendRenderTarget target = GrBackendRenderTargets::MakeMtl(w, h, info);
     s->surface = SkSurfaces::WrapBackendRenderTarget(s->context.get(), target, kTopLeft_GrSurfaceOrigin, kBGRA_8888_SkColorType,
-                                                     SkColorSpace::MakeSRGB(), nullptr);
+                                                     SkColorSpace::MakeSRGB(), &lcdProps);
     if (!s->surface) return 0;
     s->drawable = drawable;
     s->width = w; s->height = h;
@@ -369,6 +408,16 @@ extern "C" int skb_image_make(skb_ctx *s, const void *rgba, int width, int heigh
     return id;
 }
 
+extern "C" int skb_picture_make(skb_ctx *s, const void *rgba, int width, int height, size_t rowBytes) {
+    SkImageInfo info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+    sk_sp<SkImage> raster = SkImages::RasterFromPixmapCopy(SkPixmap(info, rgba, rowBytes));
+    if (!raster) return 0;
+    sk_sp<SkImage> texture = SkImages::TextureFromImage(s->context.get(), raster.get(), skgpu::Mipmapped::kYes);
+    int id = s->nextImage++;
+    s->images[id] = texture ? texture : raster;
+    return id;
+}
+
 extern "C" void skb_image_draw(skb_ctx *s, int image, float x, float y, float width, float height, float alpha) {
     auto found = s->images.find(image);
     if (found == s->images.end()) return;
@@ -378,6 +427,24 @@ extern "C" void skb_image_draw(skb_ctx *s, int image, float x, float y, float wi
     p.setAlphaf(alpha);
     s->canvas->drawImageRect(found->second, SkRect::MakeXYWH(x, y, width, height), SkSamplingOptions(), &p);
     s->canvas->restore();
+}
+
+extern "C" void skb_image_draw_in(skb_ctx *s, int image, float x, float y, float w, float h, float alpha, int quality) {
+    auto found = s->images.find(image);
+    if (found == s->images.end()) return;
+    // Smoothed pictures that are drawn larger are smoothed as CoreGraphics does, nearly; smaller ones take the smaller
+    // sizes kept.
+    SkRect drawn = s->canvas->getTotalMatrix().mapRect(SkRect::MakeWH(w, h));
+    bool larger = drawn.width() >= found->second->width() && drawn.height() >= found->second->height();
+    SkSamplingOptions sampling = quality == 0 ? SkSamplingOptions(SkFilterMode::kNearest)
+        : larger ? SkSamplingOptions(SkCubicResampler::CatmullRom())
+        : quality == 1 ? SkSamplingOptions(SkFilterMode::kLinear)
+        : quality == 2 ? SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNearest)
+        : SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear);
+    SkPaint p;
+    p.setAlphaf(alpha);
+    p.setAntiAlias(true);
+    s->canvas->drawImageRect(found->second, SkRect::MakeXYWH(x, y, w, h), sampling, &p);
 }
 
 extern "C" void skb_image_free(skb_ctx *s, int image) { s->images.erase(image); }
@@ -433,7 +500,11 @@ int skb_text(skb_ctx *, const char *, size_t, const char *, int, float, float, i
              float, float, float, float) { return 0; }
 int skb_image_make(skb_ctx *, const void *, int, int, size_t) { return 0; }
 void skb_image_draw(skb_ctx *, int, float, float, float, float, float) {}
+void skb_image_draw_in(skb_ctx *, int, float, float, float, float, float, int) {}
 void skb_image_free(skb_ctx *, int) {}
+int skb_picture_make(skb_ctx *, const void *, int, int, size_t) { return 0; }
+int skb_font(skb_ctx *, const void *) { return 0; }
+void skb_glyphs(skb_ctx *, int, const uint16_t *, const double *, int, float, float, float, float, float, float) {}
 }
 
 #endif

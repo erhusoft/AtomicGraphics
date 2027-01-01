@@ -1,5 +1,6 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 
 // Drawing with Skia on the GPU of the Mac, through Metal. Without Skia built (Scripts/build-skia.sh) the functions do
 // nothing and `skb_available` answers 0.
@@ -60,6 +61,12 @@ void skb_shader_radial(skb_ctx *, float cx, float cy, float r0, float r1, float 
 void skb_shader_conic(skb_ctx *, float cx, float cy, float angle, const float *colors, const float *locations, int count);
 void skb_shader_clear(skb_ctx *);
 
+/// The font of Skia for a CTFontRef, kept by its name and size; 0 when it has none.
+int skb_font(skb_ctx *, const void *ctFont);
+/// Draws `count` glyphs of a font from `skb_font` at `positions` (x, y pairs, y down) from x, y.
+void skb_glyphs(skb_ctx *, int font, const uint16_t *glyphs, const double *positions, int count, float x, float y,
+                float r, float g, float b, float a);
+
 /// Fills the path with the color, or with the shader at the opacity `a`.
 void skb_fill(skb_ctx *, int evenOdd, float r, float g, float b, float a);
 /// cap and join: 0 butt or miter, 1 round, 2 square or bevel.
@@ -76,8 +83,13 @@ int skb_text(skb_ctx *, const char *utf8, size_t length, const char *fontName, i
 
 /// Keeps premultiplied RGBA pixels as a texture; returns its number, or 0.
 int skb_image_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes);
+/// As `skb_image_make`, for a picture that may be drawn smaller: it keeps its smaller sizes too.
+int skb_picture_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes);
 /// Draws a kept texture at a place in pixels of the surface, under the clip that is set.
 void skb_image_draw(skb_ctx *, int image, float x, float y, float width, float height, float alpha);
+/// Draws a kept texture in the rectangle x, y, w, h of the coordinates there are, under the clip that is set; quality 0
+/// nearest, 1 low, 2 medium, 3 high.
+void skb_image_draw_in(skb_ctx *, int image, float x, float y, float w, float h, float alpha, int quality);
 void skb_image_free(skb_ctx *, int image);
 
 #ifdef __cplusplus
