@@ -77,6 +77,9 @@ void skb_shader_radial(skb_ctx *, float cx, float cy, float r0, float r1, float 
 /// Turning clockwise on screen around `cx`, `cy` from `angle` radians.
 void skb_shader_conic(skb_ctx *, float cx, float cy, float angle, const float *colors, const float *locations, int count);
 void skb_shader_clear(skb_ctx *);
+/// Whether the next fills and strokes paint only where there is paint already, as much as there is: a gradient over
+/// letters.
+void skb_paint_in(skb_ctx *, int isIn);
 
 /// The font of Skia for a CTFontRef, kept by its name and size; 0 when it has none.
 int skb_font(skb_ctx *, const void *ctFont);

@@ -60,6 +60,8 @@ struct skb_ctx {
     std::map<std::string, int> fontIDs;
     std::map<std::string, SetLine> lines;
     sk_sp<SkShader> shader;
+    /// Whether fills and strokes paint only where there is paint already, keeping its coverage.
+    bool isIn = false;
     std::map<int, sk_sp<SkImage>> images;
     std::map<int, sk_sp<SkSurface>> backs;
     int nextBack = 1;
@@ -186,12 +188,16 @@ static SkPaint paint(float r, float g, float b, float a) {
 
 /// The color, or the shader that is set at the opacity `a`.
 static SkPaint painting(skb_ctx *s, float r, float g, float b, float a) {
-    if (!s->shader) return paint(r, g, b, a);
-    SkPaint p(SkColor4f{0, 0, 0, a});
-    p.setShader(s->shader);
-    p.setAntiAlias(true);
+    SkPaint p = paint(r, g, b, a);
+    if (s->shader) {
+        p.setColor4f(SkColor4f{0, 0, 0, a});
+        p.setShader(s->shader);
+    }
+    if (s->isIn) p.setBlendMode(SkBlendMode::kSrcIn);
     return p;
 }
+
+extern "C" void skb_paint_in(skb_ctx *s, int isIn) { s->isIn = isIn != 0; }
 
 /// Mixed in sRGB, as CoreGraphics mixes them, whatever the space of the surface.
 static SkGradient::Interpolation interpolation() {
@@ -640,6 +646,7 @@ void skb_image_draw(skb_ctx *, int, float, float, float, float, float) {}
 void skb_image_draw_part(skb_ctx *, int, int, int, int, int, float, float, float, float, float, int, int, float, float, float,
                          float, float, float) {}
 void skb_image_draw_nine(skb_ctx *, int, int, int, int, int, float, float, float, float, float, int, float, float, float, float) {}
+void skb_paint_in(skb_ctx *, int) {}
 void skb_image_free(skb_ctx *, int) {}
 int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
