@@ -11,9 +11,30 @@ let platformTargets: [Target] = [
     ),
 ]
 let platformDependencies: [Target.Dependency] = ["CDirect2DCanvas"]
+let platformProducts: [Product] = []
+#elseif os(macOS)
+// Skia draws on the GPU of the Mac once it is built next to the repositories (Scripts/build-skia.sh), or where
+// ATOMIC_SKIA_PATH says. Without it CSkia is there but draws nothing, and CoreGraphics draws everything.
+import Foundation
+let skia = ProcessInfo.processInfo.environment["ATOMIC_SKIA_PATH"]
+    ?? URL(fileURLWithPath: Context.packageDirectory).deletingLastPathComponent().appendingPathComponent("Skia").path
+let hasSkia = FileManager.default.fileExists(atPath: skia + "/out/Metal/libskia.a")
+let platformTargets: [Target] = [
+    .target(
+        name: "CSkia",
+        cxxSettings: hasSkia ? [.unsafeFlags(["-I", skia, "-std=c++20", "-DSK_METAL", "-DSK_GANESH", "-fobjc-arc"])]
+            : [],
+        linkerSettings: (hasSkia ? [.unsafeFlags(["-L", skia + "/out/Metal", "-lskia"])] : [])
+            + ["Metal", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "QuartzCore"].map { .linkedFramework($0) }
+    ),
+    .testTarget(name: "CSkiaTests", dependencies: ["CSkia"]),
+]
+let platformDependencies: [Target.Dependency] = []
+let platformProducts: [Product] = [.library(name: "CSkia", targets: ["CSkia"])]
 #else
 let platformTargets: [Target] = []
 let platformDependencies: [Target.Dependency] = []
+let platformProducts: [Product] = []
 #endif
 
 let package = Package(
@@ -23,7 +44,7 @@ let package = Package(
         .library(name: "AtomicGraphics", targets: ["AtomicGraphics"]),
         .library(name: "AtomicGraphicsCompatibility", targets: ["AtomicGraphicsCompatibility"]),
         .library(name: "CDirect2D", targets: ["CDirect2D"]),
-    ],
+    ] + platformProducts,
     targets: [
         .target(
             name: "CDirect2D",

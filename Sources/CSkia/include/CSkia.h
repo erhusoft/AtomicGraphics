@@ -1,0 +1,71 @@
+#pragma once
+#include <stddef.h>
+
+// Drawing with Skia on the GPU of the Mac, through Metal. Without Skia built (Scripts/build-skia.sh) the functions do
+// nothing and `skb_available` answers 0.
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct skb_ctx skb_ctx;
+
+/// 1 when Skia is built in.
+int skb_available(void);
+
+/// A context that draws off the screen, in a surface of `width` by `height` pixels with `msaa` samples.
+skb_ctx *skb_create(int width, int height, int msaa);
+/// A context on the device and queue of a CAMetalLayer, without a surface of its own.
+skb_ctx *skb_create_with(void *device, void *queue);
+void skb_destroy(skb_ctx *);
+
+/// Starts a frame of the surface off the screen, cleared to the color.
+void skb_begin(skb_ctx *, double scale, float r, float g, float b, float a);
+/// Takes the next drawable of the layer and starts drawing in it, cleared to the color. Returns 0 when there is none.
+int skb_begin_drawable(skb_ctx *, void *metalLayer, double scale, float r, float g, float b, float a);
+/// Sends the frame off the screen to the GPU; with wait, returns once the GPU finished it.
+void skb_finish(skb_ctx *, int wait);
+/// Sends what was drawn and shows the drawable.
+void skb_present(skb_ctx *);
+/// Shows the drawable and copies its BGRA pixels, once the GPU finished them.
+void skb_present_read(skb_ctx *, void *bgra, size_t rowBytes);
+/// Copies the premultiplied RGBA pixels of the surface off the screen.
+int skb_read(skb_ctx *, void *rgba, size_t rowBytes);
+
+void skb_save(skb_ctx *);
+void skb_restore(skb_ctx *);
+/// Draws what follows apart and puts it in at `alpha`, when it is restored.
+void skb_save_layer(skb_ctx *, float alpha);
+void skb_concat(skb_ctx *, double a, double b, double c, double d, double tx, double ty);
+
+/// The path that the next fill, stroke or clip uses.
+void skb_path_reset(skb_ctx *);
+void skb_path_move(skb_ctx *, float x, float y);
+void skb_path_line(skb_ctx *, float x, float y);
+void skb_path_quad(skb_ctx *, float cx, float cy, float x, float y);
+void skb_path_cubic(skb_ctx *, float c1x, float c1y, float c2x, float c2y, float x, float y);
+void skb_path_close(skb_ctx *);
+void skb_path_oval(skb_ctx *, float x, float y, float w, float h);
+
+void skb_fill(skb_ctx *, int evenOdd, float r, float g, float b, float a);
+/// cap and join: 0 butt or miter, 1 round, 2 square or bevel.
+void skb_stroke(skb_ctx *, float width, int cap, int join, float miter, const float *dash, int dashCount, float phase,
+                float r, float g, float b, float a);
+void skb_oval(skb_ctx *, float x, float y, float w, float h, float r, float g, float b, float a);
+void skb_line(skb_ctx *, float x0, float y0, float x1, float y1, float width, int cap, float r, float g, float b, float a);
+void skb_clip(skb_ctx *, int evenOdd, int antialias);
+
+/// One line of text whose box is x, y, w, h; align 0 leading, 1 center, 2 trailing. With no font name it is the
+/// system's at `weight` (CoreText's, -1 to 1). Returns 0, drawing nothing, when the line does not fit the box.
+int skb_text(skb_ctx *, const char *utf8, size_t length, const char *fontName, int monospaced, float size, float weight,
+             int italic, float x, float y, float w, float h, int align, float r, float g, float b, float a);
+
+/// Keeps premultiplied RGBA pixels as a texture; returns its number, or 0.
+int skb_image_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes);
+/// Draws a kept texture at a place in pixels of the surface, under the clip that is set.
+void skb_image_draw(skb_ctx *, int image, float x, float y, float width, float height, float alpha);
+void skb_image_free(skb_ctx *, int image);
+
+#ifdef __cplusplus
+}
+#endif
