@@ -96,6 +96,13 @@ void skb_offscreen_end_projected(skb_ctx *, const double *affine, double xPerspe
 /// Draws what was drawn in the surface opened last where it was: blurred by sigma pixels when it is above 0, recolored by
 /// a matrix of four rows of five numbers when there is one, at alpha, mixed by mode.
 void skb_offscreen_end(skb_ctx *, float sigma, const float *matrix, float alpha, int mode);
+/// Draws what was drawn in the surface opened last with each pixel whose alpha is in [low, high] given (r, g, b, a)
+/// (extended sRGB, smoothed over 2x2 pixel quads) and the rest clear, at alpha, mixed by mode.
+void skb_offscreen_end_threshold(skb_ctx *, float low, float high, float r, float g, float b, float a, float alpha, int mode);
+/// Draws what was drawn in the surface opened last with a shadow of (r, g, b, a) (extended sRGB), moved by (dx, dy) and
+/// blurred by sigma device pixels, mixed by shadowBlend when above; options: 1 above, 2 only, 4 inverted.
+void skb_offscreen_end_shadow(skb_ctx *, float dx, float dy, float sigma, float r, float g, float b, float a, int shadowBlend,
+                              int options, float alpha, int mode);
 /// Opens a layer, up to skb_restore, that lets what is under it through as much as it is opaque: a mask.
 void skb_mask_begin(skb_ctx *);
 /// Clips, up to the restore, to what was drawn in the surface opened last: nothing outside of it, and inside as much as

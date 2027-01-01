@@ -285,11 +285,10 @@ extern "C" void skb_save_layer_blend(skb_ctx *s, float alpha, int mode) {
 
 extern "C" int skb_offscreen_begin(skb_ctx *s, float x, float y, float w, float h, float spread, int clips) {
     SkMatrix total = s->canvas->getTotalMatrix();
-    SkRect device = total.mapRect(SkRect::MakeXYWH(x, y, w, h)).makeOutset(spread, spread);
     SkRect visible = SkRect::Make(s->canvas->getDeviceClipBounds()).makeOutset(spread, spread);
-    SkIRect pixels = device.roundOut();
+    SkIRect pixels = clips == 2 ? visible.roundOut() : total.mapRect(SkRect::MakeXYWH(x, y, w, h)).makeOutset(spread, spread).roundOut();
     // What is not seen goes to a pixel outside of the target.
-    if ((clips && !pixels.intersect(visible.roundOut())) || pixels.isEmpty() || pixels.width() > 16384 || pixels.height() > 16384)
+    if ((clips == 1 && !pixels.intersect(visible.roundOut())) || pixels.isEmpty() || pixels.width() > 16384 || pixels.height() > 16384)
         pixels = SkIRect::MakeXYWH(-1, -1, 1, 1);
     sk_sp<SkSurface> made = s->canvas->makeSurface(s->canvas->imageInfo().makeWH(pixels.width(), pixels.height()), &lcdProps);
     if (!made) return 0;
@@ -323,6 +322,114 @@ extern "C" void skb_offscreen_end(skb_ctx *s, float sigma, const float *matrix, 
     s->canvas->save();
     s->canvas->resetMatrix();
     s->canvas->drawImage(drawn, open.x, open.y, SkSamplingOptions(), &p);
+    s->canvas->restore();
+}
+
+static sk_sp<SkRuntimeEffect> thresholdEffect() {
+    static sk_sp<SkRuntimeEffect> made = [] {
+        auto [effect, error] = SkRuntimeEffect::MakeForShader(SkString(R"(
+            uniform shader child;
+            uniform float low;
+            uniform float high;
+            float part(float d, float c) {
+                return c > 0 ? clamp(d / c + 0.5, 0.0, 1.0) : (d >= 0 ? 1.0 : 0.0);
+            }
+            half4 main(float2 coord) {
+                float2 p = floor(coord);
+                float2 q = floor(p * 0.5) * 2.0;
+                float a = child.eval(p + 0.5).a;
+                float aL = child.eval(float2(q.x, p.y) + 0.5).a;
+                float aR = child.eval(float2(q.x + 1.0, p.y) + 0.5).a;
+                float aT = child.eval(float2(p.x, q.y) + 0.5).a;
+                float aB = child.eval(float2(p.x, q.y + 1.0) + 0.5).a;
+                float change = abs(aR - aL) + abs(aB - aT);
+                float shown = min(part(a - low, change), high >= 1.0 ? 1.0 : part(high - a, change));
+                return half4(half(shown));
+            }
+        )"));
+        return effect;
+    }();
+    return made;
+}
+
+extern "C" void skb_offscreen_end_threshold(skb_ctx *s, float low, float high, float r, float g, float b, float a, float alpha,
+                                            int mode) {
+    if (s->offscreens.empty()) return;
+    skb_ctx::Offscreen open = s->offscreens.back();
+    s->offscreens.pop_back();
+    sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
+    s->canvas = open.parent;
+    s->offsetX -= open.x;
+    s->offsetY -= open.y;
+    sk_sp<SkRuntimeEffect> effect = thresholdEffect();
+    if (!drawn || !effect) return;
+    SkRuntimeShaderBuilder builder(effect);
+    builder.child("child") = drawn->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kNearest));
+    builder.uniform("low") = low;
+    builder.uniform("high") = high;
+    sk_sp<SkShader> shader = builder.makeShader();
+    if (!shader) return;
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, blendMode(mode));
+    p.setShader(shader);
+    p.setColorFilter(SkColorFilters::Blend(SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(), SkBlendMode::kSrcIn));
+    s->canvas->save();
+    s->canvas->resetMatrix();
+    s->canvas->translate(open.x, open.y);
+    s->canvas->drawRect(SkRect::MakeWH(drawn->width(), drawn->height()), p);
+    s->canvas->restore();
+}
+
+extern "C" void skb_offscreen_end_shadow(skb_ctx *s, float dx, float dy, float sigma, float r, float g, float b, float a,
+                                         int shadowBlend, int options, float alpha, int mode) {
+    if (s->offscreens.empty()) return;
+    skb_ctx::Offscreen open = s->offscreens.back();
+    s->offscreens.pop_back();
+    sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
+    s->canvas = open.parent;
+    s->offsetX -= open.x;
+    s->offsetY -= open.y;
+    if (!drawn) return;
+    bool above = (options & 1) != 0, only = (options & 2) != 0, inverted = (options & 4) != 0;
+    SkRect rect = SkRect::MakeWH(drawn->width(), drawn->height());
+    sk_sp<SkColorFilter> tint = SkColorFilters::Blend(SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(),
+                                                      inverted ? SkBlendMode::kSrcOut : SkBlendMode::kSrcIn);
+    sk_sp<SkImageFilter> cast = SkImageFilters::ColorFilter(tint, nullptr);
+    if (inverted) cast = SkImageFilters::Crop(rect, SkTileMode::kClamp, cast);
+    if (sigma > 0) cast = SkImageFilters::Blur(sigma, sigma, inverted ? SkTileMode::kClamp : SkTileMode::kDecal, cast);
+    if (dx != 0 || dy != 0) cast = SkImageFilters::Offset(dx, dy, cast);
+    cast = SkImageFilters::Crop(rect, SkTileMode::kDecal, cast);
+    s->canvas->save();
+    s->canvas->resetMatrix();
+    s->canvas->translate(open.x, open.y);
+    int outerMode = blendMode(mode);
+    if (only) {
+        SkPaint p;
+        p.setAlphaf(alpha);
+        mix(p, outerMode);
+        p.setImageFilter(cast);
+        s->canvas->drawImage(drawn, 0, 0, SkSamplingOptions(), &p);
+    } else {
+        bool layered = alpha < 1 || outerMode != (int)SkBlendMode::kSrcOver || above;
+        if (layered) {
+            SkPaint group;
+            group.setAlphaf(alpha);
+            mix(group, outerMode);
+            s->canvas->saveLayer(&rect, &group);
+        }
+        SkPaint shadowPaint;
+        shadowPaint.setImageFilter(cast);
+        if (above) {
+            s->canvas->drawImage(drawn, 0, 0, SkSamplingOptions(), nullptr);
+            mix(shadowPaint, blendMode(shadowBlend));
+            s->canvas->drawImage(drawn, 0, 0, SkSamplingOptions(), &shadowPaint);
+        } else {
+            s->canvas->drawImage(drawn, 0, 0, SkSamplingOptions(), &shadowPaint);
+            s->canvas->drawImage(drawn, 0, 0, SkSamplingOptions(), nullptr);
+        }
+        if (layered) s->canvas->restore();
+    }
     s->canvas->restore();
 }
 
@@ -846,6 +953,8 @@ void skb_save_layer_blend(skb_ctx *, float, int) {}
 int skb_offscreen_begin(skb_ctx *, float, float, float, float, float, int) { return 0; }
 void skb_offscreen_end_projected(skb_ctx *, const double *, double, double, double, double, double, float, int) {}
 void skb_offscreen_end(skb_ctx *, float, const float *, float, int) {}
+void skb_offscreen_end_threshold(skb_ctx *, float, float, float, float, float, float, float, int) {}
+void skb_offscreen_end_shadow(skb_ctx *, float, float, float, float, float, float, float, int, int, float, int) {}
 void skb_mask_begin(skb_ctx *) {}
 void skb_clip_mask_end(skb_ctx *) {}
 void skb_image_free(skb_ctx *, int) {}
