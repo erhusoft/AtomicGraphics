@@ -80,19 +80,27 @@ void skb_shader_clear(skb_ctx *);
 /// Whether the next fills and strokes paint only where there is paint already, as much as there is: a gradient over
 /// letters.
 void skb_paint_in(skb_ctx *, int isIn);
-/// How what is drawn next mixes with what is behind it, as SkBlendMode numbers it: 3 is over.
+/// How what is drawn next mixes with what is behind it, as SkBlendMode numbers it: 3 is over, and 100 plus darker.
 void skb_blend(skb_ctx *, int mode);
 /// Opens a layer, up to skb_restore, mixed as a whole at alpha by mode.
 void skb_save_layer_blend(skb_ctx *, float alpha, int mode);
 /// Opens a surface of its own over the pixels the rectangle x, y, w, h of the coordinates there are takes, spread pixels
-/// around, as far as the clip lets see and spread more: what follows is drawn there as it would be here, up to
-/// skb_offscreen_end. Returns 0 when it cannot.
-int skb_offscreen_begin(skb_ctx *, float x, float y, float w, float h, float spread);
+/// around, and when clips is not 0 only as far as the clip lets see and spread more: what follows is drawn there as it
+/// would be here, up to skb_offscreen_end. Returns 0 when it cannot.
+int skb_offscreen_begin(skb_ctx *, float x, float y, float w, float h, float spread, int clips);
+/// Draws what was drawn in the surface opened last with each of its corners where a projection takes it: the point x, y
+/// from the origin goes to (a x + c y + tx, b x + d y + ty) / (x xPerspective + y yPerspective + depth), with affine
+/// being a, b, c, d, tx, ty. Nothing is drawn when a corner goes behind.
+void skb_offscreen_end_projected(skb_ctx *, const double *affine, double xPerspective, double yPerspective, double depth,
+                                 double originX, double originY, float alpha, int mode);
 /// Draws what was drawn in the surface opened last where it was: blurred by sigma pixels when it is above 0, recolored by
 /// a matrix of four rows of five numbers when there is one, at alpha, mixed by mode.
 void skb_offscreen_end(skb_ctx *, float sigma, const float *matrix, float alpha, int mode);
 /// Opens a layer, up to skb_restore, that lets what is under it through as much as it is opaque: a mask.
 void skb_mask_begin(skb_ctx *);
+/// Clips, up to the restore, to what was drawn in the surface opened last: nothing outside of it, and inside as much as
+/// it is opaque.
+void skb_clip_mask_end(skb_ctx *);
 
 /// The font of Skia for a CTFontRef, kept by its name and size; 0 when it has none.
 int skb_font(skb_ctx *, const void *ctFont);

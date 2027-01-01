@@ -77,15 +77,34 @@ static sk_sp<SkBlender> dodge() {
     return made;
 }
 
-/// Makes `p` mix by `mode`, as CoreGraphics mixes.
-static void mix(SkPaint &p, SkBlendMode mode) {
-    if (mode == SkBlendMode::kColorBurn && burn()) p.setBlender(burn());
-    else if (mode == SkBlendMode::kColorDodge && dodge()) p.setBlender(dodge());
-    else p.setBlendMode(mode);
+/// Plus darker, which Skia does not have, as CoreGraphics mixes it: as opaque as the two added, and darker by how far
+/// each is from white.
+static sk_sp<SkBlender> darker() {
+    static sk_sp<SkBlender> made = [] {
+        auto [effect, error] = SkRuntimeEffect::MakeForBlender(SkString(R"(
+            half4 main(half4 src, half4 dst) {
+                half ra = min(1, src.a + dst.a);
+                return half4(max(half3(0), ra - (src.a - src.rgb) - (dst.a - dst.rgb)), ra);
+            }
+        )"));
+        return effect ? effect->makeBlender(nullptr) : nullptr;
+    }();
+    return made;
 }
 
-static SkBlendMode blendMode(int mode) {
-    return mode >= 0 && mode <= (int)SkBlendMode::kLastMode ? (SkBlendMode)mode : SkBlendMode::kSrcOver;
+/// The number of plus darker, past those of SkBlendMode.
+static const int plusDarker = 100;
+
+static int blendMode(int mode) {
+    return (mode >= 0 && mode <= (int)SkBlendMode::kLastMode) || mode == plusDarker ? mode : (int)SkBlendMode::kSrcOver;
+}
+
+/// Makes `p` mix by `mode`, as CoreGraphics mixes.
+static void mix(SkPaint &p, int mode) {
+    if (mode == (int)SkBlendMode::kColorBurn && burn()) p.setBlender(burn());
+    else if (mode == (int)SkBlendMode::kColorDodge && dodge()) p.setBlender(dodge());
+    else if (mode == plusDarker && darker()) p.setBlender(darker());
+    else p.setBlendMode((SkBlendMode)blendMode(mode == plusDarker ? 3 : mode));
 }
 
 struct skb_ctx {
@@ -102,7 +121,7 @@ struct skb_ctx {
     std::map<std::string, SetLine> lines;
     sk_sp<SkShader> shader;
     /// How what is drawn mixes with what is behind it.
-    SkBlendMode mode = SkBlendMode::kSrcOver;
+    int mode = (int)SkBlendMode::kSrcOver;
     /// The surfaces of their own that are open, the last one drawn in, with the canvas each was opened over and where
     /// it goes in the pixels of that one.
     struct Offscreen {
@@ -251,7 +270,7 @@ static SkPaint painting(skb_ctx *s, float r, float g, float b, float a) {
     return p;
 }
 
-extern "C" void skb_paint_in(skb_ctx *s, int isIn) { s->mode = isIn ? SkBlendMode::kSrcIn : SkBlendMode::kSrcOver; }
+extern "C" void skb_paint_in(skb_ctx *s, int isIn) { s->mode = int(isIn ? SkBlendMode::kSrcIn : SkBlendMode::kSrcOver); }
 
 extern "C" void skb_blend(skb_ctx *s, int mode) {
     s->mode = blendMode(mode);
@@ -264,13 +283,14 @@ extern "C" void skb_save_layer_blend(skb_ctx *s, float alpha, int mode) {
     s->canvas->saveLayer(nullptr, &p);
 }
 
-extern "C" int skb_offscreen_begin(skb_ctx *s, float x, float y, float w, float h, float spread) {
+extern "C" int skb_offscreen_begin(skb_ctx *s, float x, float y, float w, float h, float spread, int clips) {
     SkMatrix total = s->canvas->getTotalMatrix();
     SkRect device = total.mapRect(SkRect::MakeXYWH(x, y, w, h)).makeOutset(spread, spread);
     SkRect visible = SkRect::Make(s->canvas->getDeviceClipBounds()).makeOutset(spread, spread);
     SkIRect pixels = device.roundOut();
     // What is not seen goes to a pixel outside of the target.
-    if (!pixels.intersect(visible.roundOut()) || pixels.width() > 16384 || pixels.height() > 16384) pixels = SkIRect::MakeXYWH(-1, -1, 1, 1);
+    if ((clips && !pixels.intersect(visible.roundOut())) || pixels.isEmpty() || pixels.width() > 16384 || pixels.height() > 16384)
+        pixels = SkIRect::MakeXYWH(-1, -1, 1, 1);
     sk_sp<SkSurface> made = s->canvas->makeSurface(s->canvas->imageInfo().makeWH(pixels.width(), pixels.height()), &lcdProps);
     if (!made) return 0;
     made->getCanvas()->clear(SK_ColorTRANSPARENT);
@@ -304,6 +324,63 @@ extern "C" void skb_offscreen_end(skb_ctx *s, float sigma, const float *matrix, 
     s->canvas->resetMatrix();
     s->canvas->drawImage(drawn, open.x, open.y, SkSamplingOptions(), &p);
     s->canvas->restore();
+}
+
+extern "C" void skb_offscreen_end_projected(skb_ctx *s, const double *affine, double xPerspective, double yPerspective,
+                                            double depth, double originX, double originY, float alpha, int mode) {
+    if (s->offscreens.empty()) return;
+    skb_ctx::Offscreen open = s->offscreens.back();
+    s->offscreens.pop_back();
+    sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
+    s->canvas = open.parent;
+    s->offsetX -= open.x;
+    s->offsetY -= open.y;
+    if (!drawn) return;
+    // Each corner of the pixels drawn goes where the projection takes it, in the coordinates it was drawn in.
+    SkMatrix total = s->canvas->getTotalMatrix(), inverse;
+    if (!total.invert(&inverse)) return;
+    float w = drawn->width(), h = drawn->height();
+    SkPoint from[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}}, to[4];
+    for (int i = 0; i < 4; i++) {
+        SkPoint local = inverse.mapPoint({from[i].fX + open.x, from[i].fY + open.y});
+        double x = local.fX - originX, y = local.fY - originY;
+        double d = x * xPerspective + y * yPerspective + depth;
+        if (d <= 0.001) return;
+        SkPoint projected = {float((affine[0] * x + affine[2] * y + affine[4]) / d + originX),
+                             float((affine[1] * x + affine[3] * y + affine[5]) / d + originY)};
+        to[i] = total.mapPoint(projected);
+        if (!std::isfinite(to[i].fX) || !std::isfinite(to[i].fY)) return;
+    }
+    SkMatrix warp;
+    if (!warp.setPolyToPoly(SkSpan<const SkPoint>(from, 4), SkSpan<const SkPoint>(to, 4))) return;
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, blendMode(mode));
+    s->canvas->save();
+    s->canvas->resetMatrix();
+    s->canvas->concat(warp);
+    s->canvas->drawImage(drawn, 0, 0, SkSamplingOptions(SkFilterMode::kLinear), &p);
+    s->canvas->restore();
+}
+
+extern "C" void skb_clip_mask_end(skb_ctx *s) {
+    if (s->offscreens.empty()) return;
+    skb_ctx::Offscreen open = s->offscreens.back();
+    s->offscreens.pop_back();
+    sk_sp<SkImage> drawn = open.surface->makeImageSnapshot();
+    s->canvas = open.parent;
+    s->offsetX -= open.x;
+    s->offsetY -= open.y;
+    // Nothing goes through outside of the mask, and inside as much as it is opaque, up to the restore.
+    SkMatrix total = s->canvas->getTotalMatrix();
+    s->canvas->resetMatrix();
+    if (drawn) {
+        s->canvas->clipShader(drawn->makeShader(SkTileMode::kDecal, SkTileMode::kDecal, SkSamplingOptions(),
+                                                SkMatrix::Translate(open.x, open.y)));
+    } else {
+        s->canvas->clipRect(SkRect::MakeEmpty());
+    }
+    s->canvas->setMatrix(total);
 }
 
 extern "C" void skb_mask_begin(skb_ctx *s) {
@@ -766,9 +843,11 @@ void skb_image_draw_nine(skb_ctx *, int, int, int, int, int, float, float, float
 void skb_paint_in(skb_ctx *, int) {}
 void skb_blend(skb_ctx *, int) {}
 void skb_save_layer_blend(skb_ctx *, float, int) {}
-int skb_offscreen_begin(skb_ctx *, float, float, float, float, float) { return 0; }
+int skb_offscreen_begin(skb_ctx *, float, float, float, float, float, int) { return 0; }
+void skb_offscreen_end_projected(skb_ctx *, const double *, double, double, double, double, double, float, int) {}
 void skb_offscreen_end(skb_ctx *, float, const float *, float, int) {}
 void skb_mask_begin(skb_ctx *) {}
+void skb_clip_mask_end(skb_ctx *) {}
 void skb_image_free(skb_ctx *, int) {}
 int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
