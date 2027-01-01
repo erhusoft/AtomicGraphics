@@ -105,9 +105,12 @@ int skb_image_make(skb_ctx *, const void *rgba, int width, int height, size_t ro
 int skb_picture_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes, int space);
 /// Draws a kept texture at a place in pixels of the surface, under the clip that is set.
 void skb_image_draw(skb_ctx *, int image, float x, float y, float width, float height, float alpha);
-/// Draws a kept texture in the rectangle x, y, w, h of the coordinates there are, under the clip that is set; quality 0
-/// nearest, 1 low, 2 medium, 3 high.
-void skb_image_draw_in(skb_ctx *, int image, float x, float y, float w, float h, float alpha, int quality);
+/// Draws the pixels sx, sy, sw, sh of a kept texture (all of it when sw is 0) in the rectangle x, y, w, h of the
+/// coordinates there are, under the clip that is set; quality 0 nearest, 1 low, 2 medium, 3 high. With tint alpha 0 or
+/// more the texture is a stencil for that color; with tileW above 0 it repeats in tiles of tileW by tileH from x, y.
+void skb_image_draw_part(skb_ctx *, int image, int sx, int sy, int sw, int sh, float x, float y, float w, float h,
+                         float alpha, int quality, int antialias, float tintR, float tintG, float tintB, float tintA,
+                         float tileW, float tileH);
 void skb_image_free(skb_ctx *, int image);
 
 #ifdef __cplusplus

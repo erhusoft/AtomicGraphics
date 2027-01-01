@@ -6,6 +6,7 @@
 #import <CoreText/CoreText.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include "include/core/SkCanvas.h"
+#include "include/core/SkColorFilter.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
@@ -508,13 +509,18 @@ extern "C" void skb_image_draw(skb_ctx *s, int image, float x, float y, float wi
     s->canvas->restore();
 }
 
-extern "C" void skb_image_draw_in(skb_ctx *s, int image, float x, float y, float w, float h, float alpha, int quality) {
+extern "C" void skb_image_draw_part(skb_ctx *s, int image, int sx, int sy, int sw, int sh, float x, float y, float w,
+                                    float h, float alpha, int quality, int antialias, float tintR, float tintG, float tintB,
+                                    float tintA, float tileW, float tileH) {
     auto found = s->images.find(image);
     if (found == s->images.end()) return;
+    sk_sp<SkImage> picture = found->second;
+    SkIRect part = sw > 0 ? SkIRect::MakeXYWH(sx, sy, sw, sh) : picture->bounds();
+    if (!part.intersect(picture->bounds())) return;
     // Smoothed pictures that are drawn larger are smoothed as CoreGraphics does, nearly; smaller ones take the smaller
     // sizes kept.
-    SkRect drawn = s->canvas->getTotalMatrix().mapRect(SkRect::MakeWH(w, h));
-    bool larger = drawn.width() >= found->second->width() && drawn.height() >= found->second->height();
+    SkRect drawn = s->canvas->getTotalMatrix().mapRect(tileW > 0 ? SkRect::MakeWH(tileW, tileH) : SkRect::MakeWH(w, h));
+    bool larger = drawn.width() >= part.width() && drawn.height() >= part.height();
     SkSamplingOptions sampling = quality == 0 ? SkSamplingOptions(SkFilterMode::kNearest)
         : larger ? SkSamplingOptions(SkCubicResampler::CatmullRom())
         : quality == 1 ? SkSamplingOptions(SkFilterMode::kLinear)
@@ -522,8 +528,37 @@ extern "C" void skb_image_draw_in(skb_ctx *s, int image, float x, float y, float
         : SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear);
     SkPaint p;
     p.setAlphaf(alpha);
-    p.setAntiAlias(true);
-    s->canvas->drawImageRect(found->second, SkRect::MakeXYWH(x, y, w, h), sampling, &p);
+    p.setAntiAlias(antialias != 0);
+    // A stencil: the picture picks where the color goes, and how much of it.
+    if (tintA >= 0) p.setColorFilter(SkColorFilters::Blend(SkColor4f{tintR, tintG, tintB, tintA}, nullptr, SkBlendMode::kSrcIn));
+    SkRect area = SkRect::MakeXYWH(x, y, w, h);
+    if (tileW > 0 && tileH > 0) {
+        sk_sp<SkImage> cut = part == picture->bounds() ? picture : SkImages::SubsetTextureFrom(s->context.get(), picture.get(), part);
+        if (!cut) return;
+        // The first tile at the upper left corner.
+        SkMatrix tiles = SkMatrix::Translate(x, y);
+        tiles.preScale(tileW / part.width(), tileH / part.height());
+        // Tiles are smoothed as the picture is.
+        p.setShader(cut->makeShader(SkTileMode::kRepeat, SkTileMode::kRepeat, sampling, tiles));
+        s->canvas->drawRect(area, p);
+        return;
+    }
+    SkMatrix total = s->canvas->getTotalMatrix();
+    if (antialias == 0 && total.isScaleTranslate()) {
+        // Without smoothed edges CoreGraphics covers all the pixels the rectangle touches, going on with the edges of the
+        // picture.
+        SkRect device = total.mapRect(area).makeInset(0.001f, 0.001f);
+        SkMatrix inverse;
+        if (total.invert(&inverse)) {
+            sk_sp<SkImage> cut = part == picture->bounds() ? picture : SkImages::SubsetTextureFrom(s->context.get(), picture.get(), part);
+            if (!cut) return;
+            SkMatrix place = SkMatrix::RectToRect(SkRect::MakeWH(part.width(), part.height()), area);
+            p.setShader(cut->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, sampling, place));
+            s->canvas->drawRect(inverse.mapRect(SkRect::Make(device.roundOut())), p);
+            return;
+        }
+    }
+    s->canvas->drawImageRect(picture, SkRect::Make(part), area, sampling, &p, SkCanvas::kStrict_SrcRectConstraint);
 }
 
 extern "C" void skb_image_free(skb_ctx *s, int image) { s->images.erase(image); }
@@ -586,7 +621,8 @@ int skb_text(skb_ctx *, const char *, size_t, const char *, int, float, float, i
              float, float, float, float) { return 0; }
 int skb_image_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 void skb_image_draw(skb_ctx *, int, float, float, float, float, float) {}
-void skb_image_draw_in(skb_ctx *, int, float, float, float, float, float, int) {}
+void skb_image_draw_part(skb_ctx *, int, int, int, int, int, float, float, float, float, float, int, int, float, float, float,
+                         float, float, float) {}
 void skb_image_free(skb_ctx *, int) {}
 int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
