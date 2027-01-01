@@ -33,13 +33,30 @@ void skb_present_read(skb_ctx *, void *bgra, size_t rowBytes);
 /// Copies the premultiplied RGBA pixels of the surface off the screen.
 int skb_read(skb_ctx *, void *rgba, size_t rowBytes);
 
+/// A surface that keeps what is drawn in it from one frame to the next, of `width` by `height` pixels; 0 when it cannot
+/// be made. Each window has its own, in the context they share.
+int skb_back_make(skb_ctx *, int width, int height);
+void skb_back_free(skb_ctx *, int back);
+/// Starts drawing in a kept surface, over what it has, at `scale`. Returns 0 when there is no such surface.
+int skb_back_begin(skb_ctx *, int back, double scale);
+/// Copies a kept surface to the next drawable of the layer and shows it; with `bgra`, also copies the BGRA pixels once the
+/// GPU finished them. Returns 0 when there is no drawable.
+int skb_back_show(skb_ctx *, int back, void *metalLayer, void *bgra, size_t rowBytes);
+/// Makes clear what the clip lets through.
+void skb_clear(skb_ctx *);
+
 void skb_save(skb_ctx *);
 void skb_restore(skb_ctx *);
-/// Draws what follows apart and puts it in at `alpha`, when it is restored.
-void skb_save_layer(skb_ctx *, float alpha);
+/// How many states are saved, and going back to that many.
+int skb_save_count(skb_ctx *);
+void skb_restore_to(skb_ctx *, int count);
+/// Draws what follows apart and puts it in at `alpha`, when it is restored; what is drawn goes only as far as the
+/// rectangle x, y, w, h, in the coordinates there are, or as far as the clip when w is 0.
+void skb_save_layer(skb_ctx *, float alpha, float x, float y, float w, float h);
 /// As `skb_save_layer`, with a shadow of what is drawn, moved by dx, dy and blurred by `sigma`, in the coordinates there
 /// are; the color is RGBA, not premultiplied.
-void skb_save_layer_shadow(skb_ctx *, float alpha, float dx, float dy, float sigma, float r, float g, float b, float a);
+void skb_save_layer_shadow(skb_ctx *, float alpha, float x, float y, float w, float h, float dx, float dy, float sigma,
+                           float r, float g, float b, float a);
 void skb_concat(skb_ctx *, double a, double b, double c, double d, double tx, double ty);
 
 /// The path that the next fill, stroke or clip uses.

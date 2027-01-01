@@ -60,6 +60,8 @@ struct skb_ctx {
     std::map<std::string, SetLine> lines;
     sk_sp<SkShader> shader;
     std::map<int, sk_sp<SkImage>> images;
+    std::map<int, sk_sp<SkSurface>> backs;
+    int nextBack = 1;
     int nextImage = 1;
     id<CAMetalDrawable> drawable;
     int width, height;
@@ -92,9 +94,71 @@ extern "C" void skb_begin(skb_ctx *s, double scale, float r, float g, float b, f
     s->canvas->clear(SkColor4f{r, g, b, a});
     s->canvas->scale(scale, scale);
 }
+extern "C" int skb_back_make(skb_ctx *s, int width, int height) {
+    SkImageInfo info = SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+    sk_sp<SkSurface> made = SkSurfaces::RenderTarget(s->context.get(), skgpu::Budgeted::kYes, info, 1,
+                                                     kTopLeft_GrSurfaceOrigin, &lcdProps);
+    if (!made) return 0;
+    made->getCanvas()->clear(SK_ColorTRANSPARENT);
+    int id = s->nextBack++;
+    s->backs[id] = made;
+    return id;
+}
+
+extern "C" void skb_back_free(skb_ctx *s, int back) { s->backs.erase(back); }
+
+extern "C" int skb_back_begin(skb_ctx *s, int back, double scale) {
+    auto found = s->backs.find(back);
+    if (found == s->backs.end()) return 0;
+    s->surface = found->second;
+    s->canvas = s->surface->getCanvas();
+    s->canvas->restoreToCount(1);
+    s->canvas->resetMatrix();
+    s->canvas->scale(scale, scale);
+    return 1;
+}
+
+extern "C" int skb_back_show(skb_ctx *s, int back, void *metalLayer, void *bgra, size_t rowBytes) {
+    s->canvas = nullptr;
+    s->surface.reset();
+    auto found = s->backs.find(back);
+    if (found == s->backs.end()) return 0;
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)metalLayer;
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    if (!drawable) {
+        s->context->flushAndSubmit(found->second.get(), GrSyncCpu::kNo);
+        return 0;
+    }
+    GrMtlTextureInfo info;
+    info.fTexture.retain((__bridge GrMTLHandle)drawable.texture);
+    GrBackendRenderTarget target = GrBackendRenderTargets::MakeMtl((int)drawable.texture.width, (int)drawable.texture.height, info);
+    sk_sp<SkSurface> shown = SkSurfaces::WrapBackendRenderTarget(s->context.get(), target, kTopLeft_GrSurfaceOrigin,
+                                                                 kBGRA_8888_SkColorType, SkColorSpace::MakeSRGB(), &lcdProps);
+    if (!shown) return 0;
+    SkPaint copy;
+    copy.setBlendMode(SkBlendMode::kSrc);
+    found->second->draw(shown->getCanvas(), 0, 0, SkSamplingOptions(), &copy);
+    s->context->flushAndSubmit(shown.get(), bgra ? GrSyncCpu::kYes : GrSyncCpu::kNo);
+    if (bgra) {
+        id<MTLTexture> texture = drawable.texture;
+        [texture getBytes:bgra bytesPerRow:rowBytes fromRegion:MTLRegionMake2D(0, 0, texture.width, texture.height) mipmapLevel:0];
+    }
+    id<MTLCommandBuffer> buffer = [s->queue commandBuffer];
+    [buffer presentDrawable:drawable];
+    [buffer commit];
+    return 1;
+}
+
+extern "C" void skb_clear(skb_ctx *s) { s->canvas->clear(SK_ColorTRANSPARENT); }
+extern "C" int skb_save_count(skb_ctx *s) { return s->canvas->getSaveCount(); }
+extern "C" void skb_restore_to(skb_ctx *s, int count) { s->canvas->restoreToCount(count); }
+
 extern "C" void skb_save(skb_ctx *s) { s->canvas->save(); }
 extern "C" void skb_restore(skb_ctx *s) { if (s->canvas->getSaveCount() > 1) s->canvas->restore(); }
-extern "C" void skb_save_layer(skb_ctx *s, float alpha) { s->canvas->saveLayerAlphaf(nullptr, alpha); }
+extern "C" void skb_save_layer(skb_ctx *s, float alpha, float x, float y, float w, float h) {
+    SkRect bounds = SkRect::MakeXYWH(x, y, w, h);
+    s->canvas->saveLayerAlphaf(w > 0 && h > 0 ? &bounds : nullptr, alpha);
+}
 extern "C" void skb_concat(skb_ctx *s, double a, double b, double c, double d, double tx, double ty) {
     s->canvas->concat(SkMatrix::MakeAll(a, c, tx, b, d, ty, 0, 0, 1));
 }
@@ -163,12 +227,13 @@ extern "C" void skb_shader_conic(skb_ctx *s, float cx, float cy, float angle, co
 
 extern "C" void skb_shader_clear(skb_ctx *s) { s->shader.reset(); }
 
-extern "C" void skb_save_layer_shadow(skb_ctx *s, float alpha, float dx, float dy, float sigma, float r, float g, float b,
-                                      float a) {
+extern "C" void skb_save_layer_shadow(skb_ctx *s, float alpha, float x, float y, float w, float h, float dx, float dy,
+                                      float sigma, float r, float g, float b, float a) {
     SkPaint p;
     p.setAlphaf(alpha);
     p.setImageFilter(SkImageFilters::DropShadow(dx, dy, sigma, sigma, SkColor4f{r, g, b, a}, SkColorSpace::MakeSRGB(), nullptr));
-    s->canvas->saveLayer(nullptr, &p);
+    SkRect bounds = SkRect::MakeXYWH(x, y, w, h);
+    s->canvas->saveLayer(w > 0 && h > 0 ? &bounds : nullptr, &p);
 }
 
 extern "C" void skb_fill(skb_ctx *s, int evenOdd, float r, float g, float b, float a) {
@@ -474,11 +539,18 @@ int skb_begin_drawable(skb_ctx *, void *, double, float, float, float, float) { 
 void skb_finish(skb_ctx *, int) {}
 void skb_present(skb_ctx *) {}
 void skb_present_read(skb_ctx *, void *, size_t) {}
+int skb_back_make(skb_ctx *, int, int) { return 0; }
+void skb_back_free(skb_ctx *, int) {}
+int skb_back_begin(skb_ctx *, int, double) { return 0; }
+int skb_back_show(skb_ctx *, int, void *, void *, size_t) { return 0; }
+void skb_clear(skb_ctx *) {}
+int skb_save_count(skb_ctx *) { return 0; }
+void skb_restore_to(skb_ctx *, int) {}
 int skb_read(skb_ctx *, void *, size_t) { return 0; }
 void skb_save(skb_ctx *) {}
 void skb_restore(skb_ctx *) {}
-void skb_save_layer(skb_ctx *, float) {}
-void skb_save_layer_shadow(skb_ctx *, float, float, float, float, float, float, float, float) {}
+void skb_save_layer(skb_ctx *, float, float, float, float, float) {}
+void skb_save_layer_shadow(skb_ctx *, float, float, float, float, float, float, float, float, float, float, float, float) {}
 void skb_shader_linear(skb_ctx *, float, float, float, float, const float *, const float *, int) {}
 void skb_shader_radial(skb_ctx *, float, float, float, float, float, const float *, const float *, int) {}
 void skb_shader_conic(skb_ctx *, float, float, float, const float *, const float *, int) {}
