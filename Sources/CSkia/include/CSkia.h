@@ -108,6 +108,10 @@ void skb_image_draw(skb_ctx *, int image, float x, float y, float width, float h
 /// Draws the pixels sx, sy, sw, sh of a kept texture (all of it when sw is 0) in the rectangle x, y, w, h of the
 /// coordinates there are, under the clip that is set; quality 0 nearest, 1 low, 2 medium, 3 high. With tint alpha 0 or
 /// more the texture is a stencil for that color; with tileW above 0 it repeats in tiles of tileW by tileH from x, y.
+/// Draws a kept texture cut in nine in the rectangle x, y, w, h, in one go: its edges of left, top, right and bottom
+/// pixels keep their size, and share the room when they do not fit; the middle stretches.
+void skb_image_draw_nine(skb_ctx *, int image, int left, int top, int right, int bottom, float x, float y, float w,
+                         float h, float alpha, int quality, float tintR, float tintG, float tintB, float tintA);
 void skb_image_draw_part(skb_ctx *, int image, int sx, int sy, int sw, int sh, float x, float y, float w, float h,
                          float alpha, int quality, int antialias, float tintR, float tintG, float tintB, float tintA,
                          float tileW, float tileH);

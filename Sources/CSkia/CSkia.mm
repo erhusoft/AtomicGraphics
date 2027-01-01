@@ -561,6 +561,22 @@ extern "C" void skb_image_draw_part(skb_ctx *s, int image, int sx, int sy, int s
     s->canvas->drawImageRect(picture, SkRect::Make(part), area, sampling, &p, SkCanvas::kStrict_SrcRectConstraint);
 }
 
+extern "C" void skb_image_draw_nine(skb_ctx *s, int image, int left, int top, int right, int bottom, float x, float y,
+                                    float w, float h, float alpha, int quality, float tintR, float tintG, float tintB,
+                                    float tintA) {
+    auto found = s->images.find(image);
+    if (found == s->images.end()) return;
+    SkImage *picture = found->second.get();
+    int xDivs[] = {left, picture->width() - right}, yDivs[] = {top, picture->height() - bottom};
+    if (left <= 0 || top <= 0 || xDivs[1] <= left || yDivs[1] <= top) return;
+    SkCanvas::Lattice lattice{xDivs, yDivs, nullptr, 2, 2, nullptr, nullptr};
+    SkPaint p;
+    p.setAlphaf(alpha);
+    if (tintA >= 0) p.setColorFilter(SkColorFilters::Blend(SkColor4f{tintR, tintG, tintB, tintA}, nullptr, SkBlendMode::kSrcIn));
+    s->canvas->drawImageLattice(picture, lattice, SkRect::MakeXYWH(x, y, w, h),
+                                quality == 0 ? SkFilterMode::kNearest : SkFilterMode::kLinear, &p);
+}
+
 extern "C" void skb_image_free(skb_ctx *s, int image) { s->images.erase(image); }
 
 extern "C" void skb_present_read(skb_ctx *s, void *bgra, size_t rowBytes) {
@@ -623,6 +639,7 @@ int skb_image_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 void skb_image_draw(skb_ctx *, int, float, float, float, float, float) {}
 void skb_image_draw_part(skb_ctx *, int, int, int, int, int, float, float, float, float, float, int, int, float, float, float,
                          float, float, float) {}
+void skb_image_draw_nine(skb_ctx *, int, int, int, int, int, float, float, float, float, float, int, float, float, float, float) {}
 void skb_image_free(skb_ctx *, int) {}
 int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
