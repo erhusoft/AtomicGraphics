@@ -113,6 +113,10 @@ void D2DCanvasImageGetSize(D2DCanvasImage *image, uint32_t *width, uint32_t *hei
     *height = image->height;
 }
 
+const uint8_t *D2DCanvasImageGetPixels(D2DCanvasImage *image) {
+    return image && !image->pixels.empty() ? image->pixels.data() : nullptr;
+}
+
 // MARK: - Canvas
 
 namespace {

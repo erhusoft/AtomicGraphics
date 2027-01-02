@@ -28,6 +28,20 @@ public final class D2DImage: @unchecked Sendable {
         self.init(pixels.withUnsafeBufferPointer { D2DCanvasImageCreate($0.baseAddress!, UInt32(width), UInt32(height)) })
     }
 
+    /// Premultiplied RGBA8 pixels of this image, converted from its internal premultiplied BGRA8 storage.
+    public func copyPremultipliedRGBA() -> [UInt8]? {
+        guard width > 0, height > 0, let bgra = D2DCanvasImageGetPixels(native) else { return nil }
+        let count = width * height * 4
+        var rgba = [UInt8](repeating: 0, count: count)
+        for i in stride(from: 0, to: count, by: 4) {
+            rgba[i] = bgra[i + 2]
+            rgba[i + 1] = bgra[i + 1]
+            rgba[i + 2] = bgra[i]
+            rgba[i + 3] = bgra[i + 3]
+        }
+        return rgba
+    }
+
     deinit { D2DCanvasImageRelease(native) }
 }
 #endif
