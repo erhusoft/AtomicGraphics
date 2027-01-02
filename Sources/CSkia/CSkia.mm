@@ -600,9 +600,10 @@ extern "C" const void *skb_offscreen_texture(skb_ctx *s, int *outX, int *outY, i
     return (__bridge const void *)texture;
 }
 
-extern "C" void skb_offscreen_end_mtl(skb_ctx *s, const void *mtlTexture, int space, int keepFallback,
-                                      float clipX, float clipY, float clipW, float clipH, float alpha, int mode) {
-    if (s->offscreens.empty()) return;
+extern "C" int skb_offscreen_end_mtl_keep(skb_ctx *s, const void *mtlTexture, int space, int keepFallback,
+                                          float clipX, float clipY, float clipW, float clipH, float alpha, int mode,
+                                          float *outX, float *outY, float *outW, float *outH) {
+    if (s->offscreens.empty()) return 0;
     skb_ctx::Offscreen open = s->offscreens.back();
     s->offscreens.pop_back();
     s->canvas = open.parent;
@@ -614,7 +615,7 @@ extern "C" void skb_offscreen_end_mtl(skb_ctx *s, const void *mtlTexture, int sp
     } else if (keepFallback) {
         image = open.surface->makeImageSnapshot();
     }
-    if (!image) return;
+    if (!image) return 0;
     SkPaint p;
     p.setAlphaf(alpha);
     mix(p, blendMode(mode));
@@ -625,6 +626,39 @@ extern "C" void skb_offscreen_end_mtl(skb_ctx *s, const void *mtlTexture, int sp
     s->canvas->resetMatrix();
     s->canvas->drawImage(image, open.x, open.y, SkSamplingOptions(), &p);
     s->canvas->restore();
+    if (!open.clipped && mtlTexture && (outX || outY)) {
+        // Only cache when the local clip does not cut inside the offscreen texture.
+        if (clipW <= 0 || clipH <= 0) {
+            return keepImage(s, image, open.x, open.y, outX, outY, outW, outH);
+        }
+        SkRect clippedDevice = s->canvas->getTotalMatrix().mapRect(SkRect::MakeXYWH(clipX, clipY, clipW, clipH));
+        SkRect texDevice = SkRect::MakeXYWH(open.x, open.y, image->width(), image->height());
+        if (clippedDevice.contains(texDevice)) {
+            return keepImage(s, image, open.x, open.y, outX, outY, outW, outH);
+        }
+        // Clip into a cropped GPU image so cached reuse stays clipped to `bounds + reach`.
+        if (sk_sp<SkSurface> cropped = open.surface->makeSurface(open.surface->imageInfo())) {
+            SkCanvas *cc = cropped->getCanvas();
+            cc->clear(SK_ColorTRANSPARENT);
+            cc->save();
+            cc->translate(-open.x, -open.y);
+            cc->concat(s->canvas->getTotalMatrix());
+            cc->clipRect(SkRect::MakeXYWH(clipX, clipY, clipW, clipH), true);
+            cc->resetMatrix();
+            cc->drawImage(image, 0, 0, SkSamplingOptions(), nullptr);
+            cc->restore();
+            if (sk_sp<SkImage> kept = cropped->makeImageSnapshot()) {
+                return keepImage(s, kept, open.x, open.y, outX, outY, outW, outH);
+            }
+        }
+    }
+    return 0;
+}
+
+extern "C" void skb_offscreen_end_mtl(skb_ctx *s, const void *mtlTexture, int space, int keepFallback,
+                                      float clipX, float clipY, float clipW, float clipH, float alpha, int mode) {
+    skb_offscreen_end_mtl_keep(s, mtlTexture, space, keepFallback, clipX, clipY, clipW, clipH, alpha, mode,
+                               nullptr, nullptr, nullptr, nullptr);
 }
 
 extern "C" int skb_path_device_bounds(skb_ctx *s, float outset, int *outX, int *outY, int *outW, int *outH) {
@@ -1178,6 +1212,7 @@ void skb_offscreen_end_shadow(skb_ctx *, float, float, float, float, float, floa
 int skb_offscreen_end_shadow_keep(skb_ctx *, float, float, float, float, float, float, float, int, int, float, int, float *, float *, float *, float *) { return 0; }
 const void *skb_offscreen_texture(skb_ctx *, int *, int *, int *, int *) { return nullptr; }
 void skb_offscreen_end_mtl(skb_ctx *, const void *, int, int, float, float, float, float, float, int) {}
+int skb_offscreen_end_mtl_keep(skb_ctx *, const void *, int, int, float, float, float, float, float, int, float *, float *, float *, float *) { return 0; }
 int skb_path_device_bounds(skb_ctx *, float, int *, int *, int *, int *) { return 0; }
 int skb_shader_mtl(skb_ctx *, const void *, int, int, int, int, int) { return 0; }
 void skb_mask_begin(skb_ctx *) {}

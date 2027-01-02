@@ -123,6 +123,10 @@ const void *skb_offscreen_texture(skb_ctx *, int *outX, int *outY, int *outW, in
 /// offscreen unchanged if `keepFallback` is non-zero, or nothing otherwise.
 void skb_offscreen_end_mtl(skb_ctx *, const void *mtlTexture, int space, int keepFallback,
                            float clipX, float clipY, float clipW, float clipH, float alpha, int mode);
+/// As `skb_offscreen_end_mtl`, keeping the shader result as a reusable GPU texture when not clipped.
+int skb_offscreen_end_mtl_keep(skb_ctx *, const void *mtlTexture, int space, int keepFallback,
+                               float clipX, float clipY, float clipW, float clipH, float alpha, int mode,
+                               float *outX, float *outY, float *outW, float *outH);
 /// Computes the integer root device pixel bounds of the current path (expanded by `outset` local units) intersected
 /// with the current device clip. Returns 0 when empty or too large.
 int skb_path_device_bounds(skb_ctx *, float outset, int *outX, int *outY, int *outW, int *outH);
