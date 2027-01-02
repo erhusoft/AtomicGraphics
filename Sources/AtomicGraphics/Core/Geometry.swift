@@ -1,5 +1,53 @@
+#if os(Windows)
+@_exported import Foundation
+#else
 import Foundation
+#endif
 
+#if os(Windows)
+public typealias CGFloat = Foundation.CGFloat
+public typealias CGPoint = Foundation.CGPoint
+public typealias CGSize = Foundation.CGSize
+public typealias CGRect = Foundation.CGRect
+
+extension CGPoint {
+    /// The horizontal and vertical displacement from another point.
+    public func translation(from origin: CGPoint) -> CGSize {
+        CGSize(width: x - origin.x, height: y - origin.y)
+    }
+
+    /// The squared distance between this point and another point.
+    public func squaredDistance(to other: CGPoint) -> Double {
+        let delta = translation(from: other)
+        let dx = Double(delta.width)
+        let dy = Double(delta.height)
+        return dx * dx + dy * dy
+    }
+
+    /// Returns the point after applying an affine transform.
+    public func applying(_ transform: CGAffineTransform) -> CGPoint {
+        let px = Double(x)
+        let py = Double(y)
+        return CGPoint(
+            x: transform.a * px + transform.c * py + transform.tx,
+            y: transform.b * px + transform.d * py + transform.ty
+        )
+    }
+}
+
+extension CGRect {
+    /// The square centered within this rectangle with a side equal to its shorter dimension.
+    public var centeredSquare: CGRect {
+        let side = min(size.width, size.height)
+        return CGRect(
+            x: origin.x + (size.width - side) / 2,
+            y: origin.y + (size.height - side) / 2,
+            width: side,
+            height: side
+        )
+    }
+}
+#else
 public typealias CGFloat = Double
 
 public struct CGPoint: Equatable, Hashable, Sendable {
@@ -48,6 +96,7 @@ public struct CGSize: Equatable, Hashable, Sendable {
 
     public static let zero = CGSize(width: 0, height: 0)
 }
+#endif
 
 public struct CGVector: Equatable, Hashable, Sendable {
     public var dx: Double
@@ -64,6 +113,7 @@ public struct CGVector: Equatable, Hashable, Sendable {
     public static let zero = CGVector(dx: 0, dy: 0)
 }
 
+#if !os(Windows)
 public struct CGRect: Equatable, Hashable, Sendable {
     public var origin: CGPoint
     public var size: CGSize
@@ -109,6 +159,7 @@ public struct CGRect: Equatable, Hashable, Sendable {
         point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY
     }
 }
+#endif
 
 public struct CGAffineTransform: Equatable, Hashable, Sendable {
     public var a: Double

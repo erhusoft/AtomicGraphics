@@ -1,4 +1,7 @@
 // The path of Core Graphics read and written as Apple's is: element by element, and with a mutable kind.
+#if os(Windows)
+import Foundation
+#endif
 
 /// A path that is made by adding to it (`CoreGraphics.CGMutablePath`).
 public final class CGMutablePath: CGPath, @unchecked Sendable {}

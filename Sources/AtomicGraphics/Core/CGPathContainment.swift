@@ -1,3 +1,7 @@
+#if os(Windows)
+import Foundation
+#endif
+
 extension CGPath {
     /// Tests the filled area using the selected winding rule. Open contours are implicitly closed.
     /// Curves use the same polyline approximation as the software renderer.

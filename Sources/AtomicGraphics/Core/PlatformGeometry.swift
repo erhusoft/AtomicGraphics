@@ -1,5 +1,7 @@
 #if canImport(CoreGraphics)
 import CoreGraphics
+#elseif os(Windows)
+import Foundation
 #endif
 
 /// The scalar type used by public platform geometry APIs.

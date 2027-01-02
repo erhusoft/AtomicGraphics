@@ -1,5 +1,6 @@
 // What the rectangles of Core Graphics do besides holding their numbers, with the names of Apple.
-
+// On Windows, Foundation.CGRect already provides these operations.
+#if !os(Windows)
 extension CGRect {
     /// The rectangle that is nowhere, which is what two that do not touch have in common.
     public static let null = CGRect(x: .infinity, y: .infinity, width: 0, height: 0)
@@ -40,3 +41,4 @@ extension CGRect {
 
     public func contains(_ other: CGRect) -> Bool { !other.isNull && union(other) == standardized }
 }
+#endif

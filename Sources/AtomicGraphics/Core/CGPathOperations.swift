@@ -30,7 +30,7 @@ extension CGPath {
     /// again, starting `phase` into them (`CoreGraphics.CGPath.copy(dashingWithPhase:lengths:transform:)`).
     public func copy(dashingWithPhase phase: CGFloat, lengths: [CGFloat], transform: CGAffineTransform = .identity) -> CGPath {
         #if os(Windows)
-        dashed(phase: phase, lengths: lengths).applying(transform)
+        dashed(phase: Double(phase), lengths: lengths.map { Double($0) }).applying(transform)
         #else
         CGPath(native: native.copy(dashingWithPhase: phase, lengths: lengths.map { CoreGraphics.CGFloat($0) },
                                    transform: transform.native))
