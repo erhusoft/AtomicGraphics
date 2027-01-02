@@ -24,7 +24,7 @@ let platformTargets: [Target] = [
     ),
     .target(
         name: "CSkia",
-        exclude: ["CSkia.mm"],
+        exclude: ["CSkia_mac.mm"],
         cxxSettings: hasSkia
             ? [.unsafeFlags(["-I", skia, "-std=c++20", "-DSK_DIRECT3D", "-DSK_GANESH", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"])]
             : [],
