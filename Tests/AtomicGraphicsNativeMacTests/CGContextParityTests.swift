@@ -1,0 +1,282 @@
+#if canImport(CoreGraphics) && canImport(AppKit)
+import Testing
+import Foundation
+import CoreGraphics
+import AtomicGraphics
+
+/// Reference parity tests comparing `AtomicGraphics.CGContext` directly against real macOS `CoreGraphics.CGContext`.
+@Suite("CGContextParity")
+struct CGContextParityTests {
+
+    private func makeNativeContext(width: Int = 64, height: Int = 64) -> (CoreGraphics.CGContext, UnsafeMutableRawPointer) {
+        let bytesPerRow = width * 4
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bytesPerRow * height, alignment: 16)
+        buffer.initializeMemory(as: UInt8.self, repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CoreGraphics.CGColorSpace(name: CoreGraphics.CGColorSpace.sRGB)!
+        let info = CoreGraphics.CGImageAlphaInfo.premultipliedFirst.rawValue | CoreGraphics.CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = CoreGraphics.CGContext(
+            data: buffer,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: info
+        )!
+        return (ctx, buffer)
+    }
+
+    private func expectSameTransform(
+        _ actual: AtomicGraphics.CGAffineTransform,
+        _ expected: CoreGraphics.CGAffineTransform,
+        epsilon: Double = 1e-9
+    ) {
+        #expect(abs(actual.a - Double(expected.a)) < epsilon)
+        #expect(abs(actual.b - Double(expected.b)) < epsilon)
+        #expect(abs(actual.c - Double(expected.c)) < epsilon)
+        #expect(abs(actual.d - Double(expected.d)) < epsilon)
+        #expect(abs(actual.tx - Double(expected.tx)) < epsilon)
+        #expect(abs(actual.ty - Double(expected.ty)) < epsilon)
+    }
+
+    @Test func ctmMatchesCoreGraphicsAcrossTransformSequences() {
+        let (native, buffer) = makeNativeContext()
+        defer { buffer.deallocate() }
+        let ours = AtomicGraphics.CGContext(bounds: AtomicGraphics.CGRect(x: 0, y: 0, width: 64, height: 64))
+
+        expectSameTransform(ours.ctm, native.ctm)
+
+        // Translate then scale: translation must not be scaled.
+        native.translateBy(x: 10, y: 20)
+        ours.translateBy(x: 10, y: 20)
+        expectSameTransform(ours.ctm, native.ctm)
+
+        native.scaleBy(x: 2, y: 3)
+        ours.scaleBy(x: 2, y: 3)
+        expectSameTransform(ours.ctm, native.ctm)
+
+        // Rotate after translate + scale.
+        native.rotate(by: .pi / 6)
+        ours.rotate(by: .pi / 6)
+        expectSameTransform(ours.ctm, native.ctm)
+
+        // Arbitrary concatenate with shear and translation.
+        native.concatenate(CoreGraphics.CGAffineTransform(a: 1.5, b: 0.25, c: -0.5, d: 0.75, tx: 7, ty: -11))
+        ours.concatenate(AtomicGraphics.CGAffineTransform(a: 1.5, b: 0.25, c: -0.5, d: 0.75, tx: 7, ty: -11))
+        expectSameTransform(ours.ctm, native.ctm)
+
+        // Save, mutate, restore.
+        native.saveGState()
+        ours.saveGState()
+        native.scaleBy(x: 1, y: -1)
+        ours.scaleBy(x: 1, y: -1)
+        native.translateBy(x: -5, y: 12)
+        ours.translateBy(x: -5, y: 12)
+        expectSameTransform(ours.ctm, native.ctm)
+
+        native.restoreGState()
+        ours.restoreGState()
+        expectSameTransform(ours.ctm, native.ctm)
+    }
+
+    @Test func ctmScaleThenTranslateMatchesCoreGraphics() {
+        let (native, buffer) = makeNativeContext()
+        defer { buffer.deallocate() }
+        let ours = AtomicGraphics.CGContext(bounds: AtomicGraphics.CGRect(x: 0, y: 0, width: 64, height: 64))
+
+        native.scaleBy(x: 2, y: 4)
+        ours.scaleBy(x: 2, y: 4)
+        native.translateBy(x: 10, y: 5)
+        ours.translateBy(x: 10, y: 5)
+        expectSameTransform(ours.ctm, native.ctm)
+        #expect(abs(ours.ctm.tx - 20) < 1e-9)
+        #expect(abs(ours.ctm.ty - 20) < 1e-9)
+    }
+
+    private func renderNative(
+        width: Int,
+        height: Int,
+        draw: (CoreGraphics.CGContext) -> Void
+    ) -> [UInt8] {
+        let (ctx, buffer) = makeNativeContext(width: width, height: height)
+        defer { buffer.deallocate() }
+        // White background, then flip to top-left origin so drawing commands use the exact same coordinates.
+        ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CoreGraphics.CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+        draw(ctx)
+        let count = width * height * 4
+        return Array(UnsafeBufferPointer(start: buffer.assumingMemoryBound(to: UInt8.self), count: count))
+    }
+
+    private func renderOurs(
+        width: Int,
+        height: Int,
+        draw: (AtomicGraphics.CGContext) -> Void
+    ) -> [UInt8] {
+        let target = SoftwarePixelBufferRenderTarget(width: width, height: height)
+        let ctx = AtomicGraphics.CGContext(
+            bounds: AtomicGraphics.CGRect(x: 0, y: 0, width: Double(width), height: Double(height)),
+            renderTarget: target
+        )
+        target.beginDraw()
+        target.clear(color: AtomicGraphics.CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        draw(ctx)
+        ctx.flush()
+        _ = target.endDraw()
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(width * height * 4)
+        for pixel in target.pixels {
+            bytes.append(UInt8((pixel >> 24) & 0xFF))
+            bytes.append(UInt8((pixel >> 16) & 0xFF))
+            bytes.append(UInt8((pixel >> 8) & 0xFF))
+            bytes.append(UInt8(pixel & 0xFF))
+        }
+        return bytes
+    }
+
+    private func redChannel(_ bytes: [UInt8], width: Int, x: Int, y: Int) -> UInt8 {
+        bytes[(y * width + x) * 4 + 1]
+    }
+
+    private func greenChannel(_ bytes: [UInt8], width: Int, x: Int, y: Int) -> UInt8 {
+        bytes[(y * width + x) * 4 + 2]
+    }
+
+    @Test func transformedRectAndRotatedFillMatchCoreGraphics() {
+        let w = 64, h = 64
+        let native = renderNative(width: w, height: h) { ctx in
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            ctx.saveGState()
+            ctx.translateBy(x: 10, y: 12)
+            ctx.scaleBy(x: 2, y: 2)
+            ctx.fill(CoreGraphics.CGRect(x: 2, y: 3, width: 6, height: 5))
+            ctx.restoreGState()
+
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+            ctx.translateBy(x: 45, y: 40)
+            ctx.rotate(by: .pi / 4)
+            ctx.fill(CoreGraphics.CGRect(x: -8, y: -8, width: 16, height: 16))
+        }
+
+        let ours = renderOurs(width: w, height: h) { ctx in
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            ctx.saveGState()
+            ctx.translateBy(x: 10, y: 12)
+            ctx.scaleBy(x: 2, y: 2)
+            ctx.fill(AtomicGraphics.CGRect(x: 2, y: 3, width: 6, height: 5))
+            ctx.restoreGState()
+
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+            ctx.translateBy(x: 45, y: 40)
+            ctx.rotate(by: .pi / 4)
+            ctx.fill(AtomicGraphics.CGRect(x: -8, y: -8, width: 16, height: 16))
+        }
+
+        // Translated + scaled rect occupies [14, 26] x [18, 28].
+        #expect(redChannel(native, width: w, x: 20, y: 23) == 255)
+        #expect(greenChannel(native, width: w, x: 20, y: 23) == 0)
+        #expect(redChannel(ours, width: w, x: 20, y: 23) == 255)
+        #expect(greenChannel(ours, width: w, x: 20, y: 23) == 0)
+        // Original untransformed rect location [2..8, 3..8] must remain white.
+        #expect(greenChannel(native, width: w, x: 4, y: 5) == 255)
+        #expect(greenChannel(ours, width: w, x: 4, y: 5) == 255)
+
+        // Rotated blue diamond centered at (45, 40): center is blue, corner (45+10, 40+10) is white.
+        #expect(redChannel(native, width: w, x: 45, y: 40) == 0)
+        #expect(redChannel(ours, width: w, x: 45, y: 40) == 0)
+        #expect(redChannel(native, width: w, x: 55, y: 50) == 255)
+        #expect(redChannel(ours, width: w, x: 55, y: 50) == 255)
+    }
+
+    @Test func windingAndEvenOddFillRulesMatchCoreGraphics() {
+        let w = 64, h = 64
+        // Two concentric squares with identical clockwise orientation.
+        let makeNativePath = { () -> CoreGraphics.CGPath in
+            let p = CoreGraphics.CGMutablePath()
+            p.move(to: CoreGraphics.CGPoint(x: 8, y: 8))
+            p.addLine(to: CoreGraphics.CGPoint(x: 56, y: 8))
+            p.addLine(to: CoreGraphics.CGPoint(x: 56, y: 56))
+            p.addLine(to: CoreGraphics.CGPoint(x: 8, y: 56))
+            p.closeSubpath()
+            p.move(to: CoreGraphics.CGPoint(x: 20, y: 20))
+            p.addLine(to: CoreGraphics.CGPoint(x: 44, y: 20))
+            p.addLine(to: CoreGraphics.CGPoint(x: 44, y: 44))
+            p.addLine(to: CoreGraphics.CGPoint(x: 20, y: 44))
+            p.closeSubpath()
+            return p
+        }
+        let makeOurPath = { () -> AtomicGraphics.CGPath in
+            let p = AtomicGraphics.CGPath()
+            p.move(to: AtomicGraphics.CGPoint(x: 8, y: 8))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 56, y: 8))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 56, y: 56))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 8, y: 56))
+            p.closeSubpath()
+            p.move(to: AtomicGraphics.CGPoint(x: 20, y: 20))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 44, y: 20))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 44, y: 44))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 20, y: 44))
+            p.closeSubpath()
+            return p
+        }
+
+        let nativeWinding = renderNative(width: w, height: h) { ctx in
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            ctx.addPath(makeNativePath())
+            ctx.fillPath(using: .winding)
+        }
+        let ourWinding = renderOurs(width: w, height: h) { ctx in
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            ctx.fillPath(makeOurPath())
+        }
+        // Center (32, 32) is filled under winding rule (winding == 2 != 0).
+        #expect(greenChannel(nativeWinding, width: w, x: 32, y: 32) == 0)
+        #expect(greenChannel(ourWinding, width: w, x: 32, y: 32) == 0)
+
+        let nativeEvenOdd = renderNative(width: w, height: h) { ctx in
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            ctx.addPath(makeNativePath())
+            ctx.fillPath(using: .evenOdd)
+        }
+        let ourEvenOdd = renderOurs(width: w, height: h) { ctx in
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            ctx.fillPath(makeOurPath(), using: .evenOdd)
+        }
+        // Center (32, 32) is a hole under even-odd rule; outer ring (14, 32) is filled.
+        #expect(greenChannel(nativeEvenOdd, width: w, x: 32, y: 32) == 255)
+        #expect(greenChannel(ourEvenOdd, width: w, x: 32, y: 32) == 255)
+        #expect(greenChannel(nativeEvenOdd, width: w, x: 14, y: 32) == 0)
+        #expect(greenChannel(ourEvenOdd, width: w, x: 14, y: 32) == 0)
+    }
+
+    @Test func quadraticCurveFillMatchesCoreGraphics() {
+        let w = 64, h = 64
+        // Arch from (8, 54) with control (32, 2) to (56, 54). True apex at t=0.5 is (32, 28).
+        let native = renderNative(width: w, height: h) { ctx in
+            let p = CoreGraphics.CGMutablePath()
+            p.move(to: CoreGraphics.CGPoint(x: 8, y: 54))
+            p.addQuadCurve(to: CoreGraphics.CGPoint(x: 56, y: 54), control: CoreGraphics.CGPoint(x: 32, y: 2))
+            p.closeSubpath()
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            ctx.addPath(p)
+            ctx.fillPath()
+        }
+        let ours = renderOurs(width: w, height: h) { ctx in
+            let p = AtomicGraphics.CGPath()
+            p.move(to: AtomicGraphics.CGPoint(x: 8, y: 54))
+            p.addQuadCurve(to: AtomicGraphics.CGPoint(x: 56, y: 54), control: AtomicGraphics.CGPoint(x: 32, y: 2))
+            p.closeSubpath()
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            ctx.fillPath(p)
+        }
+
+        // Above apex (32, 22) is white; below apex (32, 34) is red.
+        #expect(greenChannel(native, width: w, x: 32, y: 22) == 255)
+        #expect(greenChannel(ours, width: w, x: 32, y: 22) == 255)
+        #expect(greenChannel(native, width: w, x: 32, y: 34) == 0)
+        #expect(greenChannel(ours, width: w, x: 32, y: 34) == 0)
+    }
+}
+#endif

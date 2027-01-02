@@ -297,88 +297,16 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 
             case .fillPath(let path, let color, let alpha):
                 guard let fact = factory,
-                      let pathGeo = D2DPathGeometryCreate(fact) else { continue }
+                      let pathGeo = Self.buildPathGeometry(factory: fact, path: path, filled: true, evenOdd: path.fillRule == .evenOdd) else { continue }
                 defer { D2DGeometryRelease(pathGeo) }
-                guard let sink = D2DPathGeometryOpen(pathGeo) else { continue }
-                defer { D2DGeometrySinkRelease(sink) }
-
-                var isFigureOpen = false
-                for element in path.elements {
-                    switch element {
-                    case .moveToPoint(let pt):
-                        if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
-                        D2DGeometrySinkBeginFigure(sink, D2DPoint(x: pt.x, y: pt.y), true)
-                        isFigureOpen = true
-                    case .addLineToPoint(let pt):
-                        if isFigureOpen { D2DGeometrySinkAddLine(sink, D2DPoint(x: pt.x, y: pt.y)) }
-                    case .addQuadCurveToPoint(let control, let pt):
-                        if isFigureOpen {
-                            let p1 = D2DPoint(x: control.x, y: control.y)
-                            let p2 = D2DPoint(x: control.x, y: control.y)
-                            let p3 = D2DPoint(x: pt.x, y: pt.y)
-                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
-                        }
-                    case .addCurveToPoint(let control1, let control2, let pt):
-                        if isFigureOpen {
-                            let p1 = D2DPoint(x: control1.x, y: control1.y)
-                            let p2 = D2DPoint(x: control2.x, y: control2.y)
-                            let p3 = D2DPoint(x: pt.x, y: pt.y)
-                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
-                        }
-                    case .closeSubpath:
-                        if isFigureOpen {
-                            D2DGeometrySinkEndFigure(sink, true)
-                            isFigureOpen = false
-                        }
-                    }
-                }
-                if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
-                D2DGeometrySinkClose(sink)
-
                 var d2dCol = color.d2dColor
                 if alpha < 1.0 { d2dCol.a *= alpha }
                 D2DRenderTargetFillGeometry(rt, pathGeo, d2dCol)
 
             case .strokePath(let path, let color, let strokeWidth, let alpha):
                 guard let fact = factory,
-                      let pathGeo = D2DPathGeometryCreate(fact) else { continue }
+                      let pathGeo = Self.buildPathGeometry(factory: fact, path: path, filled: false, evenOdd: false) else { continue }
                 defer { D2DGeometryRelease(pathGeo) }
-                guard let sink = D2DPathGeometryOpen(pathGeo) else { continue }
-                defer { D2DGeometrySinkRelease(sink) }
-
-                var isFigureOpen = false
-                for element in path.elements {
-                    switch element {
-                    case .moveToPoint(let pt):
-                        if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
-                        D2DGeometrySinkBeginFigure(sink, D2DPoint(x: pt.x, y: pt.y), false)
-                        isFigureOpen = true
-                    case .addLineToPoint(let pt):
-                        if isFigureOpen { D2DGeometrySinkAddLine(sink, D2DPoint(x: pt.x, y: pt.y)) }
-                    case .addQuadCurveToPoint(let control, let pt):
-                        if isFigureOpen {
-                            let p1 = D2DPoint(x: control.x, y: control.y)
-                            let p2 = D2DPoint(x: control.x, y: control.y)
-                            let p3 = D2DPoint(x: pt.x, y: pt.y)
-                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
-                        }
-                    case .addCurveToPoint(let control1, let control2, let pt):
-                        if isFigureOpen {
-                            let p1 = D2DPoint(x: control1.x, y: control1.y)
-                            let p2 = D2DPoint(x: control2.x, y: control2.y)
-                            let p3 = D2DPoint(x: pt.x, y: pt.y)
-                            D2DGeometrySinkAddBezier(sink, p1, p2, p3)
-                        }
-                    case .closeSubpath:
-                        if isFigureOpen {
-                            D2DGeometrySinkEndFigure(sink, true)
-                            isFigureOpen = false
-                        }
-                    }
-                }
-                if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
-                D2DGeometrySinkClose(sink)
-
                 var d2dCol = color.d2dColor
                 if alpha < 1.0 { d2dCol.a *= alpha }
                 D2DRenderTargetDrawGeometry(rt, pathGeo, d2dCol, strokeWidth)
@@ -405,4 +333,74 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         }
         #endif
     }
+
+    #if canImport(CDirect2D)
+    /// Builds a Direct2D path geometry with the requested fill rule and exact degree-elevated quadratic curves.
+    internal static func buildPathGeometry(
+        factory: D2DFactoryRef,
+        path: CGPath,
+        filled: Bool,
+        evenOdd: Bool
+    ) -> D2DPathGeometryRef? {
+        guard let pathGeo = D2DPathGeometryCreate(factory) else { return nil }
+        guard let sink = D2DPathGeometryOpen(pathGeo) else {
+            D2DGeometryRelease(pathGeo)
+            return nil
+        }
+        defer { D2DGeometrySinkRelease(sink) }
+
+        if filled {
+            D2DGeometrySinkSetFillMode(sink, evenOdd)
+        }
+
+        var isFigureOpen = false
+        var currentPoint = CGPoint.zero
+        var figureStart = CGPoint.zero
+        for element in path.elements {
+            switch element {
+            case .moveToPoint(let pt):
+                if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
+                D2DGeometrySinkBeginFigure(sink, D2DPoint(x: pt.x, y: pt.y), filled)
+                isFigureOpen = true
+                currentPoint = pt
+                figureStart = pt
+            case .addLineToPoint(let pt):
+                if isFigureOpen {
+                    D2DGeometrySinkAddLine(sink, D2DPoint(x: pt.x, y: pt.y))
+                    currentPoint = pt
+                }
+            case .addQuadCurveToPoint(let control, let pt):
+                if isFigureOpen {
+                    let c1 = D2DPoint(
+                        x: currentPoint.x + (control.x - currentPoint.x) * (2.0 / 3.0),
+                        y: currentPoint.y + (control.y - currentPoint.y) * (2.0 / 3.0)
+                    )
+                    let c2 = D2DPoint(
+                        x: pt.x + (control.x - pt.x) * (2.0 / 3.0),
+                        y: pt.y + (control.y - pt.y) * (2.0 / 3.0)
+                    )
+                    D2DGeometrySinkAddBezier(sink, c1, c2, D2DPoint(x: pt.x, y: pt.y))
+                    currentPoint = pt
+                }
+            case .addCurveToPoint(let control1, let control2, let pt):
+                if isFigureOpen {
+                    let p1 = D2DPoint(x: control1.x, y: control1.y)
+                    let p2 = D2DPoint(x: control2.x, y: control2.y)
+                    let p3 = D2DPoint(x: pt.x, y: pt.y)
+                    D2DGeometrySinkAddBezier(sink, p1, p2, p3)
+                    currentPoint = pt
+                }
+            case .closeSubpath:
+                if isFigureOpen {
+                    D2DGeometrySinkEndFigure(sink, true)
+                    isFigureOpen = false
+                    currentPoint = figureStart
+                }
+            }
+        }
+        if isFigureOpen { D2DGeometrySinkEndFigure(sink, false) }
+        D2DGeometrySinkClose(sink)
+        return pathGeo
+    }
+    #endif
 }

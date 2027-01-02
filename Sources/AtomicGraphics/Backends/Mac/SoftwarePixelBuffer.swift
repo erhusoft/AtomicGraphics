@@ -215,7 +215,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
             case .strokeEllipse(let rect, let color, let lineWidth, let alpha):
                 strokeEllipse(sr(rect), color: color, lineWidth: lineWidth * s, alpha: alpha)
             case .fillPath(let path, let color, let alpha):
-                fillPath(path, color: color, alpha: alpha)
+                fillPath(path, color: color, alpha: alpha, evenOdd: path.fillRule == .evenOdd)
             case .strokePath(let path, let color, let lineWidth, let alpha):
                 strokePath(path, color: color, lineWidth: lineWidth * s, alpha: alpha)
             case .drawText(let text, let frame, let fontName, let fontSize, let color):
@@ -796,7 +796,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         }
     }
 
-    private func fillPath(_ path: CGPath, color: CGColor, alpha: Double) {
+    private func fillPath(_ path: CGPath, color: CGColor, alpha: Double, evenOdd: Bool = false) {
         guard scale.isFinite, scale > 0 else { return }
         let subpaths = path.flattenedSubpaths().map { points in
             points.map { device($0) }
@@ -813,30 +813,53 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
 
         for y in minY..<maxY {
             let scanY = Double(y) + 0.5
-            var intersections: [Double] = []
+            var crossings: [(x: Double, delta: Int)] = []
             for points in subpaths where points.count > 1 {
                 for index in points.indices {
                     let start = points[index]
                     let end = points[(index + 1) % points.count]
-                    guard (start.y <= scanY && end.y > scanY) ||
-                          (end.y <= scanY && start.y > scanY) else {
+                    let upward = start.y <= scanY && end.y > scanY
+                    let downward = end.y <= scanY && start.y > scanY
+                    guard upward || downward else {
                         continue
                     }
                     let fraction = (scanY - start.y) / (end.y - start.y)
-                    intersections.append(start.x + fraction * (end.x - start.x))
+                    crossings.append((start.x + fraction * (end.x - start.x), upward ? 1 : -1))
                 }
             }
 
-            intersections.sort()
-            guard intersections.count > 1 else { continue }
-            for index in stride(from: 0, to: intersections.count - 1, by: 2) {
-                let left = intersections[index]
-                let right = intersections[index + 1]
-                let minX = Int(max(0, min(Double(width), ceil(left - 0.5))))
-                let maxX = Int(max(0, min(Double(width), ceil(right - 0.5))))
-                guard minX < maxX else { continue }
-                for x in minX..<maxX {
-                    blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+            crossings.sort { $0.x < $1.x }
+            guard crossings.count > 1 else { continue }
+            if evenOdd {
+                for index in stride(from: 0, to: crossings.count - 1, by: 2) {
+                    let left = crossings[index].x
+                    let right = crossings[index + 1].x
+                    let minX = Int(max(0, min(Double(width), ceil(left - 0.5))))
+                    let maxX = Int(max(0, min(Double(width), ceil(right - 0.5))))
+                    guard minX < maxX else { continue }
+                    for x in minX..<maxX {
+                        blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                    }
+                }
+            } else {
+                var winding = 0
+                var spanStart: Double?
+                for crossing in crossings {
+                    let wasInside = winding != 0
+                    winding += crossing.delta
+                    let isInside = winding != 0
+                    if !wasInside && isInside {
+                        spanStart = crossing.x
+                    } else if wasInside && !isInside, let left = spanStart {
+                        let minX = Int(max(0, min(Double(width), ceil(left - 0.5))))
+                        let maxX = Int(max(0, min(Double(width), ceil(crossing.x - 0.5))))
+                        if minX < maxX {
+                            for x in minX..<maxX {
+                                blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                            }
+                        }
+                        spanStart = nil
+                    }
                 }
             }
         }

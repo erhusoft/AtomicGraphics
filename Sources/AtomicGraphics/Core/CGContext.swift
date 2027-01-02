@@ -35,8 +35,10 @@ public final class CGContext: @unchecked Sendable {
     public func setLineWidth(_ width: Double) { self.lineWidth = width }
     public func setAlpha(_ alpha: Double) { self.alpha = alpha }
 
+    public var ctm: CGAffineTransform { transform }
+
     public func concatenate(_ ctm: CGAffineTransform) {
-        self.transform = self.transform.concatenating(ctm)
+        self.transform = ctm.concatenating(self.transform)
     }
 
     public func translateBy(x tx: Double, y ty: Double) {
@@ -47,18 +49,73 @@ public final class CGContext: @unchecked Sendable {
         concatenate(CGAffineTransform(scaleX: sx, y: sy))
     }
 
+    public func rotate(by angle: Double) {
+        concatenate(CGAffineTransform(rotationAngle: angle))
+    }
+
+    private func transformedAxisAlignedRect(_ rect: CGRect) -> CGRect {
+        if transform.isIdentity { return rect }
+        let p1 = CGPoint(x: rect.minX, y: rect.minY).applying(transform)
+        let p2 = CGPoint(x: rect.maxX, y: rect.maxY).applying(transform)
+        return CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+    }
+
+    private func transformedBoundingRect(_ rect: CGRect) -> CGRect {
+        if transform.isIdentity { return rect }
+        if transform.isAxisAligned { return transformedAxisAlignedRect(rect) }
+        let corners = [
+            CGPoint(x: rect.minX, y: rect.minY).applying(transform),
+            CGPoint(x: rect.maxX, y: rect.minY).applying(transform),
+            CGPoint(x: rect.maxX, y: rect.maxY).applying(transform),
+            CGPoint(x: rect.minX, y: rect.maxY).applying(transform),
+        ]
+        let minX = corners.map(\.x).min() ?? 0
+        let maxX = corners.map(\.x).max() ?? 0
+        let minY = corners.map(\.y).min() ?? 0
+        let maxY = corners.map(\.y).max() ?? 0
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private func transformedPolygons(_ polygons: [[CGPoint]]) -> [[CGPoint]] {
+        if transform.isIdentity { return polygons }
+        return polygons.map { $0.map { $0.applying(transform) } }
+    }
+
+    private func transformedLineWidth(_ width: Double) -> Double {
+        transform.isIdentity ? width : width * transform.strokeScale
+    }
+
     public func fill(_ rect: CGRect) {
-        drawingCommands.append(.fillRect(rect, fillColor, alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillRect(rect, fillColor, alpha))
+        } else if transform.isAxisAligned {
+            drawingCommands.append(.fillRect(transformedAxisAlignedRect(rect), fillColor, alpha))
+        } else {
+            let path = CGPath(rect: rect).transformed(by: transform)
+            drawingCommands.append(.fillPath(path, fillColor, alpha))
+        }
     }
 
     /// Limits following drawing to `rect` until `popClip`.
     public func pushClip(in rect: CGRect) {
-        drawingCommands.append(.pushClip(rect))
+        if transform.isIdentity {
+            drawingCommands.append(.pushClip(rect))
+        } else if transform.isAxisAligned {
+            drawingCommands.append(.pushClip(transformedAxisAlignedRect(rect)))
+        } else {
+            let quad = [
+                CGPoint(x: rect.minX, y: rect.minY).applying(transform),
+                CGPoint(x: rect.maxX, y: rect.minY).applying(transform),
+                CGPoint(x: rect.maxX, y: rect.maxY).applying(transform),
+                CGPoint(x: rect.minX, y: rect.maxY).applying(transform),
+            ]
+            drawingCommands.append(.pushClipPolygons([quad]))
+        }
     }
 
     /// Limits following drawing to the inside of `polygons` until `popClip`.
     public func pushClip(polygons: [[CGPoint]]) {
-        drawingCommands.append(.pushClipPolygons(polygons))
+        drawingCommands.append(.pushClipPolygons(transformedPolygons(polygons)))
     }
 
     /// Ends the clip started by the last `pushClip`.
@@ -88,62 +145,183 @@ public final class CGContext: @unchecked Sendable {
     }
 
     public func fillLinearGradient(in rect: CGRect, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
-        drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillLinearGradient(rect, start: start, end: end, stops: stops, alpha: alpha))
+        } else {
+            drawingCommands.append(.fillLinearGradient(
+                transformedBoundingRect(rect),
+                start: start.applying(transform),
+                end: end.applying(transform),
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Fills `rect` with an angular gradient around `center`.
     public func fillAngularGradient(in rect: CGRect, center: CGPoint, startAngle: Double, endAngle: Double, stops: [CGGradientStop]) {
-        drawingCommands.append(.fillAngularGradient(rect, center: center, startAngle: startAngle, endAngle: endAngle, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillAngularGradient(rect, center: center, startAngle: startAngle, endAngle: endAngle, stops: stops, alpha: alpha))
+        } else {
+            drawingCommands.append(.fillAngularGradient(
+                transformedBoundingRect(rect),
+                center: center.applying(transform),
+                startAngle: startAngle,
+                endAngle: endAngle,
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Fills `rect` with an elliptical gradient around `center`.
     public func fillEllipticalGradient(in rect: CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop]) {
-        drawingCommands.append(.fillEllipticalGradient(rect, center: center, startFraction: startFraction, endFraction: endFraction, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillEllipticalGradient(rect, center: center, startFraction: startFraction, endFraction: endFraction, stops: stops, alpha: alpha))
+        } else {
+            drawingCommands.append(.fillEllipticalGradient(
+                transformedBoundingRect(rect),
+                center: center.applying(transform),
+                startFraction: startFraction,
+                endFraction: endFraction,
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Paints a linear gradient in the band of `lineWidth` around `polygons`.
     public func strokeLinearGradient(polygons: [[CGPoint]], lineWidth: Double, start: CGPoint, end: CGPoint, stops: [CGGradientStop]) {
-        drawingCommands.append(.strokeLinearGradient(polygons, lineWidth: lineWidth, start: start, end: end, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.strokeLinearGradient(polygons, lineWidth: lineWidth, start: start, end: end, stops: stops, alpha: alpha))
+        } else {
+            drawingCommands.append(.strokeLinearGradient(
+                transformedPolygons(polygons),
+                lineWidth: transformedLineWidth(lineWidth),
+                start: start.applying(transform),
+                end: end.applying(transform),
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Paints an angular gradient in the band of `lineWidth` around `polygons`.
     public func strokeAngularGradient(polygons: [[CGPoint]], lineWidth: Double, center: CGPoint, startAngle: Double, endAngle: Double, stops: [CGGradientStop]) {
-        drawingCommands.append(.strokeAngularGradient(polygons, lineWidth: lineWidth, center: center, startAngle: startAngle, endAngle: endAngle, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.strokeAngularGradient(polygons, lineWidth: lineWidth, center: center, startAngle: startAngle, endAngle: endAngle, stops: stops, alpha: alpha))
+        } else {
+            drawingCommands.append(.strokeAngularGradient(
+                transformedPolygons(polygons),
+                lineWidth: transformedLineWidth(lineWidth),
+                center: center.applying(transform),
+                startAngle: startAngle,
+                endAngle: endAngle,
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Paints an elliptical gradient in the band of `lineWidth` around `polygons`.
     public func strokeEllipticalGradient(polygons: [[CGPoint]], lineWidth: Double, rect: CGRect, center: CGPoint, startFraction: Double, endFraction: Double, stops: [CGGradientStop]) {
-        drawingCommands.append(.strokeEllipticalGradient(polygons, lineWidth: lineWidth, rect: rect, center: center, startFraction: startFraction, endFraction: endFraction, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.strokeEllipticalGradient(polygons, lineWidth: lineWidth, rect: rect, center: center, startFraction: startFraction, endFraction: endFraction, stops: stops, alpha: alpha))
+        } else {
+            drawingCommands.append(.strokeEllipticalGradient(
+                transformedPolygons(polygons),
+                lineWidth: transformedLineWidth(lineWidth),
+                rect: transformedBoundingRect(rect),
+                center: center.applying(transform),
+                startFraction: startFraction,
+                endFraction: endFraction,
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Paints a radial gradient in the band of `lineWidth` around `polygons`.
     public func strokeRadialGradient(polygons: [[CGPoint]], lineWidth: Double, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop]) {
-        drawingCommands.append(.strokeRadialGradient(polygons, lineWidth: lineWidth, center: center, startRadius: startRadius, endRadius: endRadius, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.strokeRadialGradient(polygons, lineWidth: lineWidth, center: center, startRadius: startRadius, endRadius: endRadius, stops: stops, alpha: alpha))
+        } else {
+            let scale = transform.strokeScale
+            drawingCommands.append(.strokeRadialGradient(
+                transformedPolygons(polygons),
+                lineWidth: lineWidth * scale,
+                center: center.applying(transform),
+                startRadius: startRadius * scale,
+                endRadius: endRadius * scale,
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     /// Fills `rect` with a radial gradient around `center`, from `startRadius` (first stop) to `endRadius` (last stop).
     public func fillRadialGradient(in rect: CGRect, center: CGPoint, startRadius: Double, endRadius: Double, stops: [CGGradientStop]) {
-        drawingCommands.append(.fillRadialGradient(rect, center: center, startRadius: startRadius, endRadius: endRadius, stops: stops, alpha: alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillRadialGradient(rect, center: center, startRadius: startRadius, endRadius: endRadius, stops: stops, alpha: alpha))
+        } else {
+            let scale = transform.strokeScale
+            drawingCommands.append(.fillRadialGradient(
+                transformedBoundingRect(rect),
+                center: center.applying(transform),
+                startRadius: startRadius * scale,
+                endRadius: endRadius * scale,
+                stops: stops,
+                alpha: alpha
+            ))
+        }
     }
 
     public func stroke(_ rect: CGRect) {
-        drawingCommands.append(.strokeRect(rect, strokeColor, lineWidth, alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.strokeRect(rect, strokeColor, lineWidth, alpha))
+        } else if transform.isAxisAligned {
+            drawingCommands.append(.strokeRect(transformedAxisAlignedRect(rect), strokeColor, transformedLineWidth(lineWidth), alpha))
+        } else {
+            let path = CGPath(rect: rect).transformed(by: transform)
+            drawingCommands.append(.strokePath(path, strokeColor, transformedLineWidth(lineWidth), alpha))
+        }
     }
 
     public func fillPath(_ path: CGPath) {
-        drawingCommands.append(.fillPath(path, fillColor, alpha))
+        fillPath(path, using: .winding)
+    }
+
+    public func fillPath(_ path: CGPath, using rule: CGPathFillRule) {
+        let effective = path.transformed(by: transform)
+        effective.fillRule = rule
+        drawingCommands.append(.fillPath(effective, fillColor, alpha))
     }
 
     public func strokePath(_ path: CGPath) {
-        drawingCommands.append(.strokePath(path, strokeColor, lineWidth, alpha))
+        let effective = transform.isIdentity ? path : path.transformed(by: transform)
+        drawingCommands.append(.strokePath(effective, strokeColor, transformedLineWidth(lineWidth), alpha))
     }
 
     public func fillEllipse(in rect: CGRect) {
-        drawingCommands.append(.fillEllipse(rect, fillColor, alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillEllipse(rect, fillColor, alpha))
+        } else if transform.isAxisAligned {
+            drawingCommands.append(.fillEllipse(transformedAxisAlignedRect(rect), fillColor, alpha))
+        } else {
+            let path = CGPath(ellipseIn: rect).transformed(by: transform)
+            drawingCommands.append(.fillPath(path, fillColor, alpha))
+        }
     }
 
     public func strokeEllipse(in rect: CGRect) {
-        drawingCommands.append(.strokeEllipse(rect, strokeColor, lineWidth, alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.strokeEllipse(rect, strokeColor, lineWidth, alpha))
+        } else if transform.isAxisAligned {
+            drawingCommands.append(.strokeEllipse(transformedAxisAlignedRect(rect), strokeColor, transformedLineWidth(lineWidth), alpha))
+        } else {
+            let path = CGPath(ellipseIn: rect).transformed(by: transform)
+            drawingCommands.append(.strokePath(path, strokeColor, transformedLineWidth(lineWidth), alpha))
+        }
     }
 
     public enum DrawingCommand: Sendable, Equatable {
@@ -197,12 +375,27 @@ public final class CGContext: @unchecked Sendable {
     }
 
     public func fillRoundedRect(in rect: CGRect, cornerRadius: Double) {
-        drawingCommands.append(.fillRoundedRect(rect, cornerRadius, cornerRadius, fillColor, alpha))
+        if transform.isIdentity {
+            drawingCommands.append(.fillRoundedRect(rect, cornerRadius, cornerRadius, fillColor, alpha))
+        } else if transform.isAxisAligned {
+            drawingCommands.append(.fillRoundedRect(
+                transformedAxisAlignedRect(rect),
+                cornerRadius * abs(transform.a),
+                cornerRadius * abs(transform.d),
+                fillColor,
+                alpha
+            ))
+        } else {
+            let path = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius).transformed(by: transform)
+            drawingCommands.append(.fillPath(path, fillColor, alpha))
+        }
     }
 
     public func showTextAtPoint(x: Double, y: Double, text: String, fontName: String = "Segoe UI Variable", fontSize: Double = 16.0) {
         let textRect = CGRect(x: x, y: y, width: Double(text.count) * (fontSize * 0.52), height: fontSize * 1.2)
-        drawingCommands.append(.drawText(text, textRect, fontName, fontSize, fillColor))
+        let effectiveRect = transform.isIdentity ? textRect : transformedBoundingRect(textRect)
+        let effectiveSize = transform.isIdentity ? fontSize : fontSize * transform.strokeScale
+        drawingCommands.append(.drawText(text, effectiveRect, fontName, effectiveSize, fillColor))
     }
 
     public func flush() {

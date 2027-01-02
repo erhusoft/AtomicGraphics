@@ -129,6 +129,21 @@ public struct CGAffineTransform: Equatable, Hashable, Sendable {
 
     public static let identity = CGAffineTransform(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
 
+    /// Whether this transform leaves points unchanged (`CoreGraphics.CGAffineTransform.isIdentity`).
+    public var isIdentity: Bool {
+        a == 1 && b == 0 && c == 0 && d == 1 && tx == 0 && ty == 0
+    }
+
+    internal var isAxisAligned: Bool {
+        b == 0 && c == 0
+    }
+
+    internal var strokeScale: Double {
+        if isIdentity { return 1.0 }
+        let det = abs(a * d - b * c)
+        return det > 0 ? det.squareRoot() : 0.0
+    }
+
     public init(translationX tx: Double, y ty: Double) {
         self.init(a: 1, b: 0, c: 0, d: 1, tx: tx, ty: ty)
     }

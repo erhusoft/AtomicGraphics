@@ -169,6 +169,13 @@ bool D2DGeometryOutline(D2DGeometryRef geometry, void* context, D2DPathReader re
     return SUCCEEDED(result);
 }
 
+bool D2DGeometryFillContainsPoint(D2DGeometryRef geometry, D2DPoint point) {
+    if (!geometry) return false;
+    BOOL contains = FALSE;
+    HRESULT result = ((ID2D1Geometry*)geometry)->FillContainsPoint(ToD2D1Point(point), NULL, &contains);
+    return SUCCEEDED(result) && contains != FALSE;
+}
+
 #else
 
 D2DPathGeometryRef D2DPathGeometryCreate(D2DFactoryRef factory) {
@@ -215,5 +222,7 @@ bool D2DGeometryCombine(D2DGeometryRef geometry, D2DGeometryRef other, int mode,
 }
 
 bool D2DGeometryOutline(D2DGeometryRef geometry, void* context, D2DPathReader reader) { return false; }
+
+bool D2DGeometryFillContainsPoint(D2DGeometryRef geometry, D2DPoint point) { return false; }
 
 #endif

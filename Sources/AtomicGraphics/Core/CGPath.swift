@@ -16,6 +16,9 @@ public class CGPath: Equatable, @unchecked Sendable {
 
     public private(set) var elements: [Element] = []
 
+    /// Fill rule carried by a recorded `CGContext.fillPath(_:using:)` command.
+    internal var fillRule: CGPathFillRule = .winding
+
     public init() {}
 
     public init(rect: CGRect) {
@@ -88,5 +91,31 @@ public class CGPath: Equatable, @unchecked Sendable {
         addCurve(to: CGPoint(x: center.x, y: center.y + ry), control1: CGPoint(x: center.x + rx, y: center.y + oy), control2: CGPoint(x: center.x + ox, y: center.y + ry))
         addCurve(to: CGPoint(x: center.x - rx, y: center.y), control1: CGPoint(x: center.x - ox, y: center.y + ry), control2: CGPoint(x: center.x - rx, y: center.y + oy))
         closeSubpath()
+    }
+
+    /// Returns a copy of the path with every point and control point transformed by `transform`.
+    public func transformed(by transform: CGAffineTransform) -> CGPath {
+        let result = CGPath()
+        result.fillRule = fillRule
+        if transform.isIdentity {
+            result.elements = elements
+            return result
+        }
+        result.elements.reserveCapacity(elements.count)
+        for element in elements {
+            switch element {
+            case .moveToPoint(let pt):
+                result.elements.append(.moveToPoint(pt.applying(transform)))
+            case .addLineToPoint(let pt):
+                result.elements.append(.addLineToPoint(pt.applying(transform)))
+            case .addQuadCurveToPoint(let control, let pt):
+                result.elements.append(.addQuadCurveToPoint(control: control.applying(transform), point: pt.applying(transform)))
+            case .addCurveToPoint(let c1, let c2, let pt):
+                result.elements.append(.addCurveToPoint(control1: c1.applying(transform), control2: c2.applying(transform), point: pt.applying(transform)))
+            case .closeSubpath:
+                result.elements.append(.closeSubpath)
+            }
+        }
+        return result
     }
 }

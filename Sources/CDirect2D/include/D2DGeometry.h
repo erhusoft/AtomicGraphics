@@ -53,6 +53,9 @@ bool D2DGeometryCombine(D2DGeometryRef geometry, D2DGeometryRef other, int mode,
 /// The geometry without figures over each other.
 bool D2DGeometryOutline(D2DGeometryRef geometry, void* context, D2DPathReader reader);
 
+/// Whether `point` is inside the filled area of `geometry` using its configured fill mode.
+bool D2DGeometryFillContainsPoint(D2DGeometryRef geometry, D2DPoint point);
+
 #ifdef __cplusplus
 }
 #endif
