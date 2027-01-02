@@ -568,6 +568,88 @@ extern "C" void skb_offscreen_end_shadow(skb_ctx *s, float dx, float dy, float s
     skb_offscreen_end_shadow_keep(s, dx, dy, sigma, r, g, b, a, shadowBlend, options, alpha, mode, nullptr, nullptr, nullptr, nullptr);
 }
 
+static sk_sp<SkImage> borrowMtlTexture(skb_ctx *s, const void *mtlTexture, int width, int height, int space) {
+    if (!mtlTexture || width <= 0 || height <= 0) return nullptr;
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)mtlTexture;
+    GrMtlTextureInfo info;
+    info.fTexture.retain((__bridge GrMTLHandle)texture);
+    GrBackendTexture backend = GrBackendTextures::MakeMtl(width, height, skgpu::Mipmapped::kNo, info);
+    void *retained = (__bridge_retained void *)texture;
+    auto release = [](SkImages::ReleaseContext ctx) { CFRelease(ctx); };
+    sk_sp<SkImage> image = SkImages::BorrowTextureFrom(
+        s->context.get(), backend, kTopLeft_GrSurfaceOrigin,
+        kRGBA_8888_SkColorType, kPremul_SkAlphaType, colorSpace(space),
+        release, retained);
+    if (!image) CFRelease(retained);
+    return image;
+}
+
+extern "C" const void *skb_offscreen_texture(skb_ctx *s, int *outX, int *outY, int *outW, int *outH) {
+    if (s->offscreens.empty()) return nullptr;
+    skb_ctx::Offscreen &open = s->offscreens.back();
+    s->context->flushAndSubmit(open.surface.get(), GrSyncCpu::kNo);
+    GrBackendTexture backend = SkSurfaces::GetBackendTexture(open.surface.get(), SkSurfaces::BackendHandleAccess::kFlushRead);
+    GrMtlTextureInfo info;
+    if (!backend.isValid() || !GrBackendTextures::GetMtlTextureInfo(backend, &info)) return nullptr;
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)info.fTexture.get();
+    if (!texture) return nullptr;
+    if (outX) *outX = s->offsetX;
+    if (outY) *outY = s->offsetY;
+    if (outW) *outW = open.surface->width();
+    if (outH) *outH = open.surface->height();
+    return (__bridge const void *)texture;
+}
+
+extern "C" void skb_offscreen_end_mtl(skb_ctx *s, const void *mtlTexture, int space, int keepFallback,
+                                      float clipX, float clipY, float clipW, float clipH, float alpha, int mode) {
+    if (s->offscreens.empty()) return;
+    skb_ctx::Offscreen open = s->offscreens.back();
+    s->offscreens.pop_back();
+    s->canvas = open.parent;
+    s->offsetX -= open.x;
+    s->offsetY -= open.y;
+    sk_sp<SkImage> image;
+    if (mtlTexture) {
+        image = borrowMtlTexture(s, mtlTexture, open.surface->width(), open.surface->height(), space);
+    } else if (keepFallback) {
+        image = open.surface->makeImageSnapshot();
+    }
+    if (!image) return;
+    SkPaint p;
+    p.setAlphaf(alpha);
+    mix(p, blendMode(mode));
+    s->canvas->save();
+    if (mtlTexture && clipW > 0 && clipH > 0) {
+        s->canvas->clipRect(SkRect::MakeXYWH(clipX, clipY, clipW, clipH), true);
+    }
+    s->canvas->resetMatrix();
+    s->canvas->drawImage(image, open.x, open.y, SkSamplingOptions(), &p);
+    s->canvas->restore();
+}
+
+extern "C" int skb_path_device_bounds(skb_ctx *s, float outset, int *outX, int *outY, int *outW, int *outH) {
+    SkRect local = s->path.computeBounds();
+    if (outset > 0) local.outset(outset, outset);
+    SkIRect device = s->canvas->getTotalMatrix().mapRect(local).roundOut();
+    SkIRect clip = s->canvas->getDeviceClipBounds();
+    if (!device.intersect(clip) || device.isEmpty() || device.width() > 16384 || device.height() > 16384) return 0;
+    if (outX) *outX = device.x() + s->offsetX;
+    if (outY) *outY = device.y() + s->offsetY;
+    if (outW) *outW = device.width();
+    if (outH) *outH = device.height();
+    return 1;
+}
+
+extern "C" int skb_shader_mtl(skb_ctx *s, const void *mtlTexture, int x, int y, int width, int height, int space) {
+    sk_sp<SkImage> image = borrowMtlTexture(s, mtlTexture, width, height, space);
+    if (!image) return 0;
+    SkMatrix inverse;
+    if (!s->canvas->getTotalMatrix().invert(&inverse)) return 0;
+    SkMatrix local = SkMatrix::Concat(inverse, SkMatrix::Translate((float)(x - s->offsetX), (float)(y - s->offsetY)));
+    s->shader = image->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kNearest), local);
+    return s->shader ? 1 : 0;
+}
+
 extern "C" void skb_offscreen_end_projected(skb_ctx *s, const double *affine, double xPerspective, double yPerspective,
                                             double depth, double originX, double originY, float alpha, int mode) {
     if (s->offscreens.empty()) return;
@@ -1094,6 +1176,10 @@ void skb_offscreen_end_threshold(skb_ctx *, float, float, float, float, float, f
 int skb_offscreen_end_threshold_keep(skb_ctx *, float, float, float, float, float, float, float, int, float *, float *, float *, float *) { return 0; }
 void skb_offscreen_end_shadow(skb_ctx *, float, float, float, float, float, float, float, int, int, float, int) {}
 int skb_offscreen_end_shadow_keep(skb_ctx *, float, float, float, float, float, float, float, int, int, float, int, float *, float *, float *, float *) { return 0; }
+const void *skb_offscreen_texture(skb_ctx *, int *, int *, int *, int *) { return nullptr; }
+void skb_offscreen_end_mtl(skb_ctx *, const void *, int, int, float, float, float, float, float, int) {}
+int skb_path_device_bounds(skb_ctx *, float, int *, int *, int *, int *) { return 0; }
+int skb_shader_mtl(skb_ctx *, const void *, int, int, int, int, int) { return 0; }
 void skb_mask_begin(skb_ctx *) {}
 void skb_clip_mask_end(skb_ctx *) {}
 void skb_image_free(skb_ctx *, int) {}

@@ -115,6 +115,20 @@ void skb_offscreen_end_shadow(skb_ctx *, float dx, float dy, float sigma, float 
 /// As `skb_offscreen_end_shadow`, keeping the filtered result as a texture when not clipped.
 int skb_offscreen_end_shadow_keep(skb_ctx *, float dx, float dy, float sigma, float r, float g, float b, float a, int shadowBlend,
                                   int options, float alpha, int mode, float *outX, float *outY, float *outW, float *outH);
+/// Flushes the last opened offscreen surface and returns its underlying `id<MTLTexture>` (unretained) along with its
+/// origin in root device pixels and pixel dimensions. Returns NULL when unavailable.
+const void *skb_offscreen_texture(skb_ctx *, int *outX, int *outY, int *outW, int *outH);
+/// Closes the last opened offscreen surface and draws `mtlTexture` (`id<MTLTexture>`, RGBA8 premul in `space`) in its
+/// place, optionally clipped to (clipX, clipY, clipW, clipH) in local coordinates. When `mtlTexture` is NULL, draws the
+/// offscreen unchanged if `keepFallback` is non-zero, or nothing otherwise.
+void skb_offscreen_end_mtl(skb_ctx *, const void *mtlTexture, int space, int keepFallback,
+                           float clipX, float clipY, float clipW, float clipH, float alpha, int mode);
+/// Computes the integer root device pixel bounds of the current path (expanded by `outset` local units) intersected
+/// with the current device clip. Returns 0 when empty or too large.
+int skb_path_device_bounds(skb_ctx *, float outset, int *outX, int *outY, int *outW, int *outH);
+/// Sets `mtlTexture` (`id<MTLTexture>`, RGBA8 premul in `space`) placed at root device pixels (x, y, width, height) as
+/// the current fill/stroke shader until `skb_shader_clear`. Returns 0 on failure.
+int skb_shader_mtl(skb_ctx *, const void *mtlTexture, int x, int y, int width, int height, int space);
 /// Opens a layer, up to skb_restore, that lets what is under it through as much as it is opaque: a mask.
 void skb_mask_begin(skb_ctx *);
 /// Clips, up to the restore, to what was drawn in the surface opened last: nothing outside of it, and inside as much as
