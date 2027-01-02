@@ -163,6 +163,19 @@ void skb_clip_rect(skb_ctx *, float x, float y, float w, float h, int antialias)
 int skb_text(skb_ctx *, const char *utf8, size_t length, const char *fontName, int monospaced, float size, float weight,
              int italic, float x, float y, float w, float h, int align, float r, float g, float b, float a);
 
+/// A colored range of UTF-16 code units inside a DirectWrite text layout.
+typedef struct skb_text_color_run {
+    uint32_t location;
+    uint32_t length;
+    float r, g, b, a;
+} skb_text_color_run;
+
+/// Draws a DirectWrite `IDWriteTextLayout*` at (x, y) via Skia's DirectWrite glyph rasterizer, including bold/italic,
+/// fallback faces, multiline, truncation, underlines, and strikethroughs. Returns 1 on success, 0 on failure or non-Windows.
+int skb_draw_dwrite_layout(skb_ctx *, void *dwriteTextLayout, float x, float y,
+                           float r, float g, float b, float a,
+                           const skb_text_color_run *runs, int runCount);
+
 /// Keeps premultiplied RGBA pixels as a texture; returns its number, or 0.
 /// `space`, here and below: 0 sRGB, 1 Display P3.
 int skb_image_make(skb_ctx *, const void *rgba, int width, int height, size_t rowBytes, int space);

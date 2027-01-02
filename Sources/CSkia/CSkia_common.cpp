@@ -15,7 +15,8 @@ const SkSurfaceProps &skb_surface_props() {
     // Letters smoothed as CoreGraphics smooths them on macOS: Skia asks CoreText for them so when the pixels have an order.
     static const SkSurfaceProps props(0, kRGB_H_SkPixelGeometry);
 #else
-    static const SkSurfaceProps props(0, kUnknown_SkPixelGeometry);
+    // Match Direct2D's D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE (Windows DirectWrite defaults: contrast 1.0, gamma 1.8).
+    static const SkSurfaceProps props(0, kUnknown_SkPixelGeometry, 1.0f, 1.8f);
 #endif
     return props;
 }
@@ -867,6 +868,7 @@ void skb_image_free(skb_ctx *, int) {}
 int skb_picture_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }
 int skb_font(skb_ctx *, const void *) { return 0; }
 void skb_glyphs(skb_ctx *, int, const uint16_t *, const double *, int, float, float, float, float, float, float) {}
+int skb_draw_dwrite_layout(skb_ctx *, void *, float, float, float, float, float, float, const skb_text_color_run *, int) { return 0; }
 }
 
 #endif

@@ -374,6 +374,8 @@ int skb_font(skb_ctx *s, const void *ctFont) {
     return id;
 }
 
+int skb_draw_dwrite_layout(skb_ctx *, void *, float, float, float, float, float, float, const skb_text_color_run *, int) { return 0; }
+
 } // extern "C"
 
 #endif
