@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(CoreGraphics)
+import enum CoreGraphics.CGInterpolationQuality
+import class CoreGraphics.CGImage
+#endif
 
 public final class CGContext: @unchecked Sendable {
     public var bounds: CGRect
@@ -74,6 +78,10 @@ public final class CGContext: @unchecked Sendable {
 
     private var lastRecordedAntialiasState: AntialiasState = .default
 
+    /// Interpolation quality used by `draw(_:in:)` (`CoreGraphics.CGContext.interpolationQuality`).
+    /// Saved and restored by `saveGState()` / `restoreGState()`.
+    public var interpolationQuality: CGInterpolationQuality = .default
+
     private struct GState {
         var fill: CGColor
         var stroke: CGColor
@@ -86,6 +94,7 @@ public final class CGContext: @unchecked Sendable {
         var shouldSmoothFonts: Bool
         var shouldSubpixelPositionFonts: Bool
         var shouldSubpixelQuantizeFonts: Bool
+        var interpolationQuality: CGInterpolationQuality
     }
 
     private var gstateStack: [GState] = []
@@ -117,7 +126,8 @@ public final class CGContext: @unchecked Sendable {
             shouldAntialias: shouldAntialiasFlag,
             shouldSmoothFonts: shouldSmoothFontsFlag,
             shouldSubpixelPositionFonts: shouldSubpixelPositionFontsFlag,
-            shouldSubpixelQuantizeFonts: shouldSubpixelQuantizeFontsFlag
+            shouldSubpixelQuantizeFonts: shouldSubpixelQuantizeFontsFlag,
+            interpolationQuality: interpolationQuality
         ))
     }
 
@@ -134,6 +144,7 @@ public final class CGContext: @unchecked Sendable {
         self.shouldSmoothFontsFlag = state.shouldSmoothFonts
         self.shouldSubpixelPositionFontsFlag = state.shouldSubpixelPositionFonts
         self.shouldSubpixelQuantizeFontsFlag = state.shouldSubpixelQuantizeFonts
+        self.interpolationQuality = state.interpolationQuality
         recordAntialiasStateIfChanged()
     }
 
@@ -563,14 +574,77 @@ public final class CGContext: @unchecked Sendable {
         }
     }
 
+    /// A bitmap image draw recorded by `draw(_:in:)`.
+    public struct ImageDrawCommand: Sendable, Equatable {
+        /// Straight (unpremultiplied) 8-bit RGBA pixels, row 0 at top (`pixelWidth * pixelHeight * 4` bytes).
+        public var rgba: [UInt8]
+        public var pixelWidth: Int
+        public var pixelHeight: Int
+        /// Destination rectangle in user space prior to `transform`.
+        public var rect: CGRect
+        /// Current transformation matrix in effect when `draw(_:in:)` was called.
+        public var transform: CGAffineTransform
+        public var alpha: Double
+        public var interpolationQuality: CGInterpolationQuality
+
+        public init(
+            rgba: [UInt8],
+            pixelWidth: Int,
+            pixelHeight: Int,
+            rect: CGRect,
+            transform: CGAffineTransform,
+            alpha: Double,
+            interpolationQuality: CGInterpolationQuality
+        ) {
+            self.rgba = rgba
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.rect = rect
+            self.transform = transform
+            self.alpha = alpha
+            self.interpolationQuality = interpolationQuality
+        }
+    }
+
     private enum SideOperation: Sendable {
         case glyphRun(GlyphRunCommand)
         case antialiasState(AntialiasState)
+        case drawImage(ImageDrawCommand)
     }
 
     public private(set) var drawingCommands: [DrawingCommand] = []
     public private(set) var glyphRuns: [GlyphRunCommand] = []
+    public private(set) var imageDraws: [ImageDrawCommand] = []
     private var indexedSideOps: [(commandIndex: Int, op: SideOperation)] = []
+
+    /// Draws `image` into `rect`, applying the current `ctm`, `alpha`, and `interpolationQuality`
+    /// (`CoreGraphics.CGContext.draw(_:in:)`).
+    public func draw(_ image: CGImage, in rect: CGRect) {
+        let dest = rect.standardized
+        guard dest.width > 0, dest.height > 0 else { return }
+        #if canImport(CoreGraphics)
+        guard let extracted = _extractStraightRGBA(from: image) else { return }
+        let width = extracted.width
+        let height = extracted.height
+        let rgba = extracted.rgba
+        #else
+        let width = image.width
+        let height = image.height
+        let rgba = image._straightRGBA
+        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return }
+        #endif
+        let cmd = ImageDrawCommand(
+            rgba: rgba,
+            pixelWidth: width,
+            pixelHeight: height,
+            rect: dest,
+            transform: transform,
+            alpha: alpha,
+            interpolationQuality: interpolationQuality
+        )
+        imageDraws.append(cmd)
+        indexedSideOps.append((drawingCommands.count, .drawImage(cmd)))
+    }
 
     /// Records positioned glyphs of the current `font` and `fontSize` (`CoreGraphics.CGContext.showGlyphs(_:at:)`).
     public func showGlyphs(_ glyphs: [CGGlyph], at positions: [CGPoint]) {
@@ -591,6 +665,7 @@ public final class CGContext: @unchecked Sendable {
     public func clearCommands() {
         drawingCommands.removeAll(keepingCapacity: true)
         glyphRuns.removeAll(keepingCapacity: true)
+        imageDraws.removeAll(keepingCapacity: true)
         indexedSideOps.removeAll(keepingCapacity: true)
         let current = effectiveAntialiasState
         lastRecordedAntialiasState = .default
@@ -654,6 +729,11 @@ public final class CGContext: @unchecked Sendable {
             case .antialiasState(let state):
                 touchedAntialias = true
                 target.setAntialiasState(state)
+            case .drawImage(var imageCmd):
+                if hasOffset {
+                    imageCmd.transform = imageCmd.transform.concatenating(shift)
+                }
+                target.drawImage(imageCmd)
             }
         }
         if cursor < commands.count {

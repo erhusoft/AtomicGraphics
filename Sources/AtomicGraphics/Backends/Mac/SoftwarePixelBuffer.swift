@@ -37,6 +37,119 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         antialiasState = state
     }
 
+    public func drawImage(_ command: CGContext.ImageDrawCommand) {
+        guard isDrawing, scale.isFinite, scale > 0 else { return }
+        let pw = command.pixelWidth
+        let ph = command.pixelHeight
+        let rect = command.rect
+        guard pw > 0, ph > 0, rect.width > 0, rect.height > 0, command.rgba.count >= pw * ph * 4 else { return }
+
+        // Compose command.transform with target translation (offsetX, offsetY) and scale:
+        // p_dev = (command.transform(p_user) + offset) * scale.
+        let m = command.transform
+        let a = m.a * scale
+        let b = m.b * scale
+        let c = m.c * scale
+        let d = m.d * scale
+        let tx = (m.tx + offsetX) * scale
+        let ty = (m.ty + offsetY) * scale
+
+        let det = a * d - b * c
+        guard abs(det) > 1e-12 else { return }
+        let invDet = 1.0 / det
+        let ia = d * invDet
+        let ib = -b * invDet
+        let ic = -c * invDet
+        let id = a * invDet
+
+        func toDevice(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: a * p.x + c * p.y + tx, y: b * p.x + d * p.y + ty)
+        }
+        let corners = [
+            toDevice(CGPoint(x: rect.minX, y: rect.minY)),
+            toDevice(CGPoint(x: rect.maxX, y: rect.minY)),
+            toDevice(CGPoint(x: rect.maxX, y: rect.maxY)),
+            toDevice(CGPoint(x: rect.minX, y: rect.maxY)),
+        ]
+        guard corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
+
+        let minX = max(0, Int(floor(corners.map(\.x).min() ?? 0)))
+        let maxX = min(width, Int(ceil(corners.map(\.x).max() ?? 0)))
+        let minY = max(0, Int(floor(corners.map(\.y).min() ?? 0)))
+        let maxY = min(height, Int(ceil(corners.map(\.y).max() ?? 0)))
+        guard minX < maxX, minY < maxY else { return }
+
+        let nearest = command.interpolationQuality == .none
+        let invW = 1.0 / rect.width
+        let invH = 1.0 / rect.height
+        let alpha = command.alpha
+        let rgba = command.rgba
+
+        rgba.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for y in minY..<maxY {
+                let dy = Double(y) + 0.5 - ty
+                for x in minX..<maxX {
+                    let dx = Double(x) + 0.5 - tx
+                    let lx = ia * dx + ic * dy
+                    let ly = ib * dx + id * dy
+                    let u = (lx - rect.minX) * invW
+                    let v = (ly - rect.minY) * invH
+                    guard u >= 0.0, u < 1.0, v >= 0.0, v < 1.0 else { continue }
+
+                    if nearest {
+                        let sx = min(pw - 1, max(0, Int(floor(u * Double(pw)))))
+                        let sy = min(ph - 1, max(0, Int(floor(v * Double(ph)))))
+                        let idx = (sy * pw + sx) * 4
+                        let r = Double(base[idx]) / 255.0
+                        let g = Double(base[idx + 1]) / 255.0
+                        let bC = Double(base[idx + 2]) / 255.0
+                        let aC = Double(base[idx + 3]) / 255.0
+                        if aC > 0 {
+                            blendPixel(x: x, y: y, srcColor: CGColor(red: r, green: g, blue: bC, alpha: aC), srcAlpha: alpha)
+                        }
+                    } else {
+                        let fx = u * Double(pw) - 0.5
+                        let fy = v * Double(ph) - 0.5
+                        let x0Raw = Int(floor(fx))
+                        let y0Raw = Int(floor(fy))
+                        let wx = fx - Double(x0Raw)
+                        let wy = fy - Double(y0Raw)
+                        let x0 = min(pw - 1, max(0, x0Raw))
+                        let x1 = min(pw - 1, max(0, x0Raw + 1))
+                        let y0 = min(ph - 1, max(0, y0Raw))
+                        let y1 = min(ph - 1, max(0, y0Raw + 1))
+
+                        let w00 = (1.0 - wx) * (1.0 - wy)
+                        let w10 = wx * (1.0 - wy)
+                        let w01 = (1.0 - wx) * wy
+                        let w11 = wx * wy
+
+                        let i00 = (y0 * pw + x0) * 4
+                        let i10 = (y0 * pw + x1) * 4
+                        let i01 = (y1 * pw + x0) * 4
+                        let i11 = (y1 * pw + x1) * 4
+
+                        let a00 = Double(base[i00 + 3]) / 255.0
+                        let a10 = Double(base[i10 + 3]) / 255.0
+                        let a01 = Double(base[i01 + 3]) / 255.0
+                        let a11 = Double(base[i11 + 3]) / 255.0
+                        let aSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11
+                        guard aSum > 0.0005 else { continue }
+
+                        let pr = (Double(base[i00]) * a00 * w00 + Double(base[i10]) * a10 * w10
+                                + Double(base[i01]) * a01 * w01 + Double(base[i11]) * a11 * w11) / (255.0 * aSum)
+                        let pg = (Double(base[i00 + 1]) * a00 * w00 + Double(base[i10 + 1]) * a10 * w10
+                                + Double(base[i01 + 1]) * a01 * w01 + Double(base[i11 + 1]) * a11 * w11) / (255.0 * aSum)
+                        let pb = (Double(base[i00 + 2]) * a00 * w00 + Double(base[i10 + 2]) * a10 * w10
+                                + Double(base[i01 + 2]) * a01 * w01 + Double(base[i11 + 2]) * a11 * w11) / (255.0 * aSum)
+                        blendPixel(x: x, y: y, srcColor: CGColor(red: pr, green: pg, blue: pb, alpha: aSum), srcAlpha: alpha)
+                    }
+                }
+            }
+        }
+    }
+
     /// Where a point of the drawing lands on the buffer: moved by the translations in effect, and scaled.
     @inline(__always) private func device(_ point: CGPoint) -> CGPoint {
         CGPoint(x: (point.x + offsetX) * scale, y: (point.y + offsetY) * scale)

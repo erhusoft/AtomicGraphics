@@ -4,6 +4,7 @@ import Testing
 import CDirect2D
 #endif
 #if os(Windows)
+import Foundation
 import WinSDK
 #endif
 
@@ -426,6 +427,91 @@ struct CGContextTests {
         let textGrayscale = renderD2D(antialias: true, drawText: true)
         #expect(textAliased.gray == 0 && textAliased.black > 30)
         #expect(textGrayscale.gray > 20)
+    }
+
+    @Test func direct2DDrawsLargeImageWithInterpolationAndTransform() throws {
+        // 200x200 image (> 128x128 limit of old per-pixel fallback): top-left RED, top-right GREEN,
+        // bottom-left BLUE, bottom-right YELLOW.
+        let iw = 200, ih = 200
+        var rgba = [UInt8](repeating: 0, count: iw * ih * 4)
+        for y in 0..<ih {
+            for x in 0..<iw {
+                let i = (y * iw + x) * 4
+                let right = x >= iw / 2
+                let bottom = y >= ih / 2
+                if !right && !bottom {
+                    rgba[i] = 255; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 255
+                } else if right && !bottom {
+                    rgba[i] = 0; rgba[i + 1] = 255; rgba[i + 2] = 0; rgba[i + 3] = 255
+                } else if !right && bottom {
+                    rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 255; rgba[i + 3] = 255
+                } else {
+                    rgba[i] = 255; rgba[i + 1] = 255; rgba[i + 2] = 0; rgba[i + 3] = 255
+                }
+            }
+        }
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try #require(CGDataProvider(data: Data(rgba)))
+        let image = try #require(CGImage(
+            width: iw, height: ih, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: iw * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        ))
+
+        let w = 220, h = 220
+        let target = try #require(D2DNativeRenderTarget(offscreenSize: CGSize(width: Double(w), height: Double(h))))
+        let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: Double(w), height: Double(h)), renderTarget: target)
+        target.beginDraw()
+        target.clear(color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.saveGState()
+        ctx.translateBy(x: 10, y: 10)
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 200, height: 200))
+        ctx.restoreGState()
+        #expect(ctx.interpolationQuality == .default)
+        ctx.flush()
+        #expect(target.endDraw() == true)
+
+        let bgra = try #require(target.readOffscreenBGRA())
+        func rgb(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) {
+            let i = (y * w + x) * 4
+            return (bgra[i + 2], bgra[i + 1], bgra[i])
+        }
+        // Margins remain white; four quadrants of the 200x200 image land at [10..210, 10..210].
+        #expect(rgb(2, 2) == (255, 255, 255))
+        #expect(rgb(40, 40) == (255, 0, 0))
+        #expect(rgb(180, 40) == (0, 255, 0))
+        #expect(rgb(40, 180) == (0, 0, 255))
+        #expect(rgb(180, 180) == (255, 255, 0))
+
+        // Linear vs nearest on a 2x1 black/white image scaled to 16x4.
+        let bwProvider = try #require(CGDataProvider(data: Data([0, 0, 0, 255, 255, 255, 255, 255])))
+        let bwImage = try #require(CGImage(
+            width: 2, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 8,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+            provider: bwProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        ))
+        func renderBW(_ quality: CGInterpolationQuality) throws -> Int {
+            let t = try #require(D2DNativeRenderTarget(offscreenSize: CGSize(width: 16, height: 4)))
+            let c = CGContext(bounds: CGRect(x: 0, y: 0, width: 16, height: 4), renderTarget: t)
+            t.beginDraw()
+            t.clear(color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            c.interpolationQuality = quality
+            c.draw(bwImage, in: CGRect(x: 0, y: 0, width: 16, height: 4))
+            c.flush()
+            #expect(t.endDraw() == true)
+            let p = try #require(t.readOffscreenBGRA())
+            var mid = 0
+            for x in 0..<16 {
+                let r = p[(1 * 16 + x) * 4 + 2]
+                if r > 5 && r < 250 { mid += 1 }
+            }
+            return mid
+        }
+        #expect(try renderBW(.none) == 0)
+        #expect(try renderBW(.high) >= 4)
     }
     #endif
 }

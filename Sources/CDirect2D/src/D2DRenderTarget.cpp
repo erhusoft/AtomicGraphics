@@ -774,6 +774,75 @@ void D2DRenderTargetDrawGlyphRun(
     D2DRenderTargetDrawGlyphRunWithMode(target, fontFace, fontSize, glyphs, positions, count, matrix6, color, 0);
 }
 
+void D2DRenderTargetDrawBitmap(
+    D2DRenderTargetRef target,
+    const uint8_t* rgbaStraight,
+    uint32_t pixelWidth,
+    uint32_t pixelHeight,
+    D2DRect destRect,
+    const double* matrix6,
+    double opacity,
+    bool nearestNeighbor
+) {
+    if (!target || !rgbaStraight || pixelWidth == 0 || pixelHeight == 0 || !matrix6) return;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
+
+    const size_t pixelCount = (size_t)pixelWidth * (size_t)pixelHeight;
+    std::vector<uint8_t> bgra(pixelCount * 4);
+    for (size_t i = 0; i < pixelCount; i++) {
+        const size_t o = i * 4;
+        const uint32_t r = rgbaStraight[o];
+        const uint32_t g = rgbaStraight[o + 1];
+        const uint32_t b = rgbaStraight[o + 2];
+        const uint32_t a = rgbaStraight[o + 3];
+        if (a == 255) {
+            bgra[o]     = (uint8_t)b;
+            bgra[o + 1] = (uint8_t)g;
+            bgra[o + 2] = (uint8_t)r;
+            bgra[o + 3] = 255;
+        } else if (a == 0) {
+            bgra[o] = bgra[o + 1] = bgra[o + 2] = bgra[o + 3] = 0;
+        } else {
+            bgra[o]     = (uint8_t)((b * a + 127) / 255);
+            bgra[o + 1] = (uint8_t)((g * a + 127) / 255);
+            bgra[o + 2] = (uint8_t)((r * a + 127) / 255);
+            bgra[o + 3] = (uint8_t)a;
+        }
+    }
+
+    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f,
+        96.0f
+    );
+    ID2D1Bitmap* bitmap = NULL;
+    HRESULT hr = rt->CreateBitmap(
+        D2D1::SizeU(pixelWidth, pixelHeight),
+        bgra.data(),
+        pixelWidth * 4,
+        &props,
+        &bitmap
+    );
+    if (FAILED(hr) || !bitmap) return;
+
+    D2D1_MATRIX_3X2_F saved;
+    rt->GetTransform(&saved);
+    D2D1_MATRIX_3X2_F mat = D2D1::Matrix3x2F(
+        (FLOAT)matrix6[0], (FLOAT)matrix6[1],
+        (FLOAT)matrix6[2], (FLOAT)matrix6[3],
+        (FLOAT)matrix6[4], (FLOAT)matrix6[5]
+    );
+    rt->SetTransform(mat * saved);
+    rt->DrawBitmap(
+        bitmap,
+        ToD2D1Rect(destRect),
+        (FLOAT)opacity,
+        nearestNeighbor ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+    );
+    rt->SetTransform(saved);
+    bitmap->Release();
+}
+
 D2DRenderTargetRef D2DRenderTargetCreateWicOffscreen(int32_t width, int32_t height) {
     if (width <= 0 || height <= 0) return NULL;
     ID2D1Factory1* d2dFactory = D2DGetSharedFactory();
@@ -1047,6 +1116,22 @@ void D2DRenderTargetDrawGlyphRun(
     D2DColor color
 ) {
     D2DRenderTargetDrawGlyphRunWithMode(target, fontFace, fontSize, glyphs, positions, count, matrix6, color, 0);
+}
+void D2DRenderTargetDrawBitmap(
+    D2DRenderTargetRef target,
+    const uint8_t* rgbaStraight,
+    uint32_t pixelWidth,
+    uint32_t pixelHeight,
+    D2DRect destRect,
+    const double* matrix6,
+    double opacity,
+    bool nearestNeighbor
+) {
+    (void)rgbaStraight; (void)pixelWidth; (void)pixelHeight; (void)destRect;
+    (void)matrix6; (void)opacity; (void)nearestNeighbor;
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
 }
 D2DRenderTargetRef D2DRenderTargetCreateWicOffscreen(int32_t width, int32_t height) {
     (void)width; (void)height;

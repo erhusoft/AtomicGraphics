@@ -282,6 +282,37 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         #endif
     }
 
+    public func drawImage(_ command: CGContext.ImageDrawCommand) {
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget, isDrawing,
+              command.pixelWidth > 0, command.pixelHeight > 0,
+              command.rgba.count >= command.pixelWidth * command.pixelHeight * 4 else { return }
+        let d2dRect = D2DRect(
+            x: command.rect.origin.x,
+            y: command.rect.origin.y,
+            width: command.rect.size.width,
+            height: command.rect.size.height
+        )
+        let m = command.transform
+        let matrix6: [Double] = [m.a, m.b, m.c, m.d, m.tx, m.ty]
+        let nearest = command.interpolationQuality == .none
+        command.rgba.withUnsafeBufferPointer { rgbaBuf in
+            matrix6.withUnsafeBufferPointer { matBuf in
+                D2DRenderTargetDrawBitmap(
+                    rt,
+                    rgbaBuf.baseAddress,
+                    UInt32(command.pixelWidth),
+                    UInt32(command.pixelHeight),
+                    d2dRect,
+                    matBuf.baseAddress,
+                    command.alpha,
+                    nearest
+                )
+            }
+        }
+        #endif
+    }
+
     public func drawGlyphRun(_ run: CGContext.GlyphRunCommand) {
         #if canImport(CDirect2D)
         guard let rt = renderTarget, isDrawing,

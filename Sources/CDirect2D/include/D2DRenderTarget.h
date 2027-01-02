@@ -135,6 +135,19 @@ void D2DRenderTargetDrawGlyphRunWithMode(
     int32_t measuringMode
 );
 
+/// Draws a straight 8-bit RGBA bitmap into `destRect` transformed by a 6-element affine matrix `[a, b, c, d, tx, ty]`,
+/// with `opacity` and either nearest-neighbor (`nearestNeighbor == true`) or linear interpolation.
+void D2DRenderTargetDrawBitmap(
+    D2DRenderTargetRef target,
+    const uint8_t* rgbaStraight,
+    uint32_t pixelWidth,
+    uint32_t pixelHeight,
+    D2DRect destRect,
+    const double* matrix6,
+    double opacity,
+    bool nearestNeighbor
+);
+
 /// Creates a software/WIC offscreen Direct2D render target (premultiplied BGRA8) for pixel readback and tests.
 D2DRenderTargetRef D2DRenderTargetCreateWicOffscreen(int32_t width, int32_t height);
 

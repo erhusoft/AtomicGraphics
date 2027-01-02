@@ -6,6 +6,15 @@ import Foundation
 /// Bytes, as Core Graphics takes them (`CoreFoundation.CFData`). Here they are those of Foundation.
 public typealias CFData = Data
 
+/// Interpolation quality when scaling drawn images (`CoreGraphics.CGInterpolationQuality`).
+public enum CGInterpolationQuality: Int32, Sendable {
+    case `default` = 0
+    case none = 1
+    case low = 2
+    case high = 3
+    case medium = 4
+}
+
 /// Where the bytes of an image come from (`CoreGraphics.CGDataProvider`).
 public final class CGDataProvider: @unchecked Sendable {
     /// The bytes (`CoreGraphics.CGDataProvider.data`).

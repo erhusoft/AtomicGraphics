@@ -509,5 +509,100 @@ struct CGContextParityTests {
         })
         #expect(nShouldFalse.gray == 0 && oShouldFalse.gray == 0)
     }
+
+    @Test func drawImageWithInterpolationAlphaAndTransformMatchesCoreGraphics() throws {
+        // 2x2 RGBA image:
+        // row 0 (top):    (0,0)=RED,  (1,0)=GREEN
+        // row 1 (bottom): (0,1)=BLUE, (1,1)=YELLOW
+        let imgBytes: [UInt8] = [
+            255, 0, 0, 255,    0, 255, 0, 255,
+            0, 0, 255, 255,    255, 255, 0, 255,
+        ]
+        let rawProv = CoreGraphics.CGDataProvider(data: Data(imgBytes) as CFData)
+        let prov = try #require(rawProv)
+        let rawCS = CoreGraphics.CGColorSpace(name: CoreGraphics.CGColorSpace.sRGB)
+        let cs = try #require(rawCS)
+        let rawImg = CoreGraphics.CGImage(
+            width: 2, height: 2, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 8,
+            space: cs, bitmapInfo: CoreGraphics.CGBitmapInfo(rawValue: CoreGraphics.CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: prov, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        )
+        let img = try #require(rawImg)
+
+        func renderNativeUpright(width: Int, height: Int, draw: (CoreGraphics.CGContext) -> Void) -> [UInt8] {
+            let (ctx, buffer) = makeNativeContext(width: width, height: height)
+            defer { buffer.deallocate() }
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CoreGraphics.CGRect(x: 0, y: 0, width: width, height: height))
+            draw(ctx)
+            return Array(UnsafeBufferPointer(start: buffer.assumingMemoryBound(to: UInt8.self), count: width * height * 4))
+        }
+
+        func rgb(_ bytes: [UInt8], width: Int, x: Int, y: Int) -> (Int, Int, Int) {
+            let i = (y * width + x) * 4
+            return (Int(bytes[i + 1]), Int(bytes[i + 2]), Int(bytes[i + 3]))
+        }
+
+        // 1. Nearest-neighbor upscale 2x2 -> 8x8 with alpha=1: exact 4 quadrants match CoreGraphics.
+        let nNearest = renderNativeUpright(width: 8, height: 8) { ctx in
+            ctx.interpolationQuality = .none
+            ctx.draw(img, in: CoreGraphics.CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let oNearest = renderOurs(width: 8, height: 8) { ctx in
+            ctx.interpolationQuality = .none
+            ctx.draw(img, in: AtomicGraphics.CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        #expect(rgb(nNearest, width: 8, x: 1, y: 1) == (255, 0, 0))
+        #expect(rgb(oNearest, width: 8, x: 1, y: 1) == (255, 0, 0))
+        #expect(rgb(nNearest, width: 8, x: 6, y: 1) == (0, 255, 0))
+        #expect(rgb(oNearest, width: 8, x: 6, y: 1) == (0, 255, 0))
+        #expect(rgb(nNearest, width: 8, x: 1, y: 6) == (0, 0, 255))
+        #expect(rgb(oNearest, width: 8, x: 1, y: 6) == (0, 0, 255))
+        #expect(rgb(nNearest, width: 8, x: 6, y: 6) == (255, 255, 0))
+        #expect(rgb(oNearest, width: 8, x: 6, y: 6) == (255, 255, 0))
+
+        // 2. saveGState/restoreGState preserves interpolationQuality, and alpha=0.5 blends over white.
+        let nAlpha = renderNativeUpright(width: 8, height: 8) { ctx in
+            ctx.saveGState()
+            ctx.interpolationQuality = .none
+            ctx.setAlpha(0.5)
+            ctx.draw(img, in: CoreGraphics.CGRect(x: 0, y: 0, width: 8, height: 8))
+            ctx.restoreGState()
+            #expect(ctx.interpolationQuality == .default)
+        }
+        let oAlpha = renderOurs(width: 8, height: 8) { ctx in
+            ctx.saveGState()
+            ctx.interpolationQuality = .none
+            ctx.setAlpha(0.5)
+            ctx.draw(img, in: AtomicGraphics.CGRect(x: 0, y: 0, width: 8, height: 8))
+            ctx.restoreGState()
+            #expect(ctx.interpolationQuality == .default)
+        }
+        let nTL = rgb(nAlpha, width: 8, x: 1, y: 1)
+        let oTL = rgb(oAlpha, width: 8, x: 1, y: 1)
+        #expect(abs(nTL.0 - oTL.0) <= 2 && abs(nTL.1 - oTL.1) <= 2 && abs(nTL.2 - oTL.2) <= 2)
+        #expect(oTL.0 == 255 && abs(oTL.1 - 127) <= 2 && abs(oTL.2 - 127) <= 2)
+
+        // 3. Linear interpolation blends neighbors in the center instead of hard step.
+        let oLinear = renderOurs(width: 8, height: 8) { ctx in
+            ctx.interpolationQuality = .low
+            ctx.draw(img, in: AtomicGraphics.CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let cMid = rgb(oLinear, width: 8, x: 3, y: 3)
+        #expect(cMid.0 > 40 && cMid.0 < 230)
+        #expect(cMid.1 > 20 && cMid.1 < 230)
+
+        // 4. Transform: 90-degree rotation around center moves top-left RED to top-right.
+        let oRot = renderOurs(width: 16, height: 16) { ctx in
+            ctx.interpolationQuality = .none
+            ctx.translateBy(x: 8, y: 8)
+            ctx.rotate(by: .pi / 2)
+            ctx.draw(img, in: AtomicGraphics.CGRect(x: -4, y: -4, width: 8, height: 8))
+        }
+        // In Y-down, +pi/2 rotates (-2, -2) [RED] to (+2, -2) -> device (10, 6).
+        #expect(rgb(oRot, width: 16, x: 10, y: 6) == (255, 0, 0))
+        // And (+2, -2) [GREEN] rotates to (+2, +2) -> device (10, 10).
+        #expect(rgb(oRot, width: 16, x: 10, y: 10) == (0, 255, 0))
+    }
 }
 #endif
