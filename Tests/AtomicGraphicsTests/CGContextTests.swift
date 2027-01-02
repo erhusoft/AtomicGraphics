@@ -249,4 +249,59 @@ struct CGContextTests {
             #expect(run.fontSize == 14)
         }
     }
+
+    @Test func thinOutlineWithHolesPreservesSubpixelHorizontalBars() {
+        // Reproduces the Segoe Fluent Icons folder glyph (0.764 px stroke at y=[5.654, 6.418]
+        // and y=[15.582, 16.346]) where single-center scanline sampling drops entire bars.
+        let w = 24, h = 22
+        let stroke = 0.764
+        let p = CGPath()
+        p.move(to: CGPoint(x: 3.0, y: 5.654))
+        p.addLine(to: CGPoint(x: 10.5, y: 5.654))
+        p.addLine(to: CGPoint(x: 12.0, y: 7.9))
+        p.addLine(to: CGPoint(x: 21.0, y: 7.9))
+        p.addLine(to: CGPoint(x: 21.0, y: 16.346))
+        p.addLine(to: CGPoint(x: 3.0, y: 16.346))
+        p.closeSubpath()
+        // Tab hole (opposite winding)
+        p.move(to: CGPoint(x: 3.0 + stroke, y: 5.654 + stroke))
+        p.addLine(to: CGPoint(x: 3.0 + stroke, y: 7.9 - stroke * 0.5))
+        p.addLine(to: CGPoint(x: 10.5 - stroke, y: 7.9 - stroke * 0.5))
+        p.addLine(to: CGPoint(x: 10.5 - stroke, y: 5.654 + stroke))
+        p.closeSubpath()
+        // Body hole (opposite winding)
+        p.move(to: CGPoint(x: 3.0 + stroke, y: 7.9 + stroke * 0.5))
+        p.addLine(to: CGPoint(x: 3.0 + stroke, y: 16.346 - stroke))
+        p.addLine(to: CGPoint(x: 21.0 - stroke, y: 16.346 - stroke))
+        p.addLine(to: CGPoint(x: 21.0 - stroke, y: 7.9 + stroke * 0.5))
+        p.closeSubpath()
+
+        let target = SoftwarePixelBufferRenderTarget(width: w, height: h)
+        let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: Double(w), height: Double(h)), renderTarget: target)
+        target.beginDraw()
+        target.clear(color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.fillPath(p, using: .winding)
+        ctx.flush()
+        _ = target.endDraw()
+
+        func darkness(_ x: Int, _ y: Int) -> Int {
+            255 - Int((target.pixels[y * w + x] >> 16) & 0xFF)
+        }
+
+        // Top tab bar and bottom bar must have continuous coverage across every column.
+        for x in 5...9 {
+            #expect(darkness(x, 5) + darkness(x, 6) > 120)
+        }
+        for x in 5...19 {
+            #expect(darkness(x, 15) + darkness(x, 16) > 120)
+        }
+        // Left and right vertical walls must have continuous coverage.
+        for y in 8...14 {
+            #expect(darkness(3, y) > 120)
+            #expect(darkness(20, y) > 120)
+        }
+        // Interior body hole remains untouched white.
+        #expect(target.pixels[12 * w + 12] == 0xFFFFFFFF)
+    }
 }

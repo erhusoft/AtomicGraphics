@@ -307,5 +307,112 @@ struct CGContextParityTests {
         #expect(abs(ours.textPosition.x - 33) < 1e-9)
         #expect(abs(ours.textPosition.y - 12) < 1e-9)
     }
+
+    @Test func thinOutlineWithHolesMatchesCoreGraphics() {
+        // Reproduces Segoe Fluent Icons U+E8B7 (folder) at 12.22 pt: stroke thickness ~0.764 px,
+        // horizontal top/bottom bars at y=[5.654, 6.418] and y=[15.582, 16.346] that fall
+        // completely between integer+0.5 pixel centers (5.5, 6.5, 15.5, 16.5).
+        let w = 24, h = 22
+        let stroke = 0.764
+        let outerRect = (x0: 3.0, y0: 5.654, x1: 21.0, y1: 16.346)
+        let tabRight = 10.5
+        let tabDropY = 7.9
+        let holeTop = (x0: outerRect.x0 + stroke, y0: outerRect.y0 + stroke, x1: tabRight - stroke, y1: tabDropY - stroke * 0.5)
+        let holeBody = (x0: outerRect.x0 + stroke, y0: tabDropY + stroke * 0.5, x1: outerRect.x1 - stroke, y1: outerRect.y1 - stroke)
+
+        let native = renderNative(width: w, height: h) { ctx in
+            let p = CoreGraphics.CGMutablePath()
+            // Outer contour (CW in Y-down)
+            p.move(to: CoreGraphics.CGPoint(x: outerRect.x0, y: outerRect.y0))
+            p.addLine(to: CoreGraphics.CGPoint(x: tabRight, y: outerRect.y0))
+            p.addLine(to: CoreGraphics.CGPoint(x: tabRight + 1.5, y: tabDropY))
+            p.addLine(to: CoreGraphics.CGPoint(x: outerRect.x1, y: tabDropY))
+            p.addLine(to: CoreGraphics.CGPoint(x: outerRect.x1, y: outerRect.y1))
+            p.addLine(to: CoreGraphics.CGPoint(x: outerRect.x0, y: outerRect.y1))
+            p.closeSubpath()
+            // Tab hole (CCW in Y-down, opposite winding)
+            p.move(to: CoreGraphics.CGPoint(x: holeTop.x0, y: holeTop.y0))
+            p.addLine(to: CoreGraphics.CGPoint(x: holeTop.x0, y: holeTop.y1))
+            p.addLine(to: CoreGraphics.CGPoint(x: holeTop.x1, y: holeTop.y1))
+            p.addLine(to: CoreGraphics.CGPoint(x: holeTop.x1, y: holeTop.y0))
+            p.closeSubpath()
+            // Body hole (CCW in Y-down, opposite winding)
+            p.move(to: CoreGraphics.CGPoint(x: holeBody.x0, y: holeBody.y0))
+            p.addLine(to: CoreGraphics.CGPoint(x: holeBody.x0, y: holeBody.y1))
+            p.addLine(to: CoreGraphics.CGPoint(x: holeBody.x1, y: holeBody.y1))
+            p.addLine(to: CoreGraphics.CGPoint(x: holeBody.x1, y: holeBody.y0))
+            p.closeSubpath()
+
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+            ctx.addPath(p)
+            ctx.fillPath(using: .winding)
+        }
+
+        let ours = renderOurs(width: w, height: h) { ctx in
+            let p = AtomicGraphics.CGPath()
+            p.move(to: AtomicGraphics.CGPoint(x: outerRect.x0, y: outerRect.y0))
+            p.addLine(to: AtomicGraphics.CGPoint(x: tabRight, y: outerRect.y0))
+            p.addLine(to: AtomicGraphics.CGPoint(x: tabRight + 1.5, y: tabDropY))
+            p.addLine(to: AtomicGraphics.CGPoint(x: outerRect.x1, y: tabDropY))
+            p.addLine(to: AtomicGraphics.CGPoint(x: outerRect.x1, y: outerRect.y1))
+            p.addLine(to: AtomicGraphics.CGPoint(x: outerRect.x0, y: outerRect.y1))
+            p.closeSubpath()
+
+            p.move(to: AtomicGraphics.CGPoint(x: holeTop.x0, y: holeTop.y0))
+            p.addLine(to: AtomicGraphics.CGPoint(x: holeTop.x0, y: holeTop.y1))
+            p.addLine(to: AtomicGraphics.CGPoint(x: holeTop.x1, y: holeTop.y1))
+            p.addLine(to: AtomicGraphics.CGPoint(x: holeTop.x1, y: holeTop.y0))
+            p.closeSubpath()
+
+            p.move(to: AtomicGraphics.CGPoint(x: holeBody.x0, y: holeBody.y0))
+            p.addLine(to: AtomicGraphics.CGPoint(x: holeBody.x0, y: holeBody.y1))
+            p.addLine(to: AtomicGraphics.CGPoint(x: holeBody.x1, y: holeBody.y1))
+            p.addLine(to: AtomicGraphics.CGPoint(x: holeBody.x1, y: holeBody.y0))
+            p.closeSubpath()
+
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fillPath(p, using: .winding)
+        }
+
+        // Verify both top bar (y=5..6) and bottom bar (y=15..16) are drawn continuously across x=5..19.
+        for x in 5...9 {
+            let nativeTopDark = (255 - Int(redChannel(native, width: w, x: x, y: 5)))
+                + (255 - Int(redChannel(native, width: w, x: x, y: 6)))
+            let ourTopDark = (255 - Int(redChannel(ours, width: w, x: x, y: 5)))
+                + (255 - Int(redChannel(ours, width: w, x: x, y: 6)))
+            #expect(nativeTopDark > 120)
+            #expect(ourTopDark > 120)
+        }
+        for x in 5...19 {
+            let nativeBottomDark = (255 - Int(redChannel(native, width: w, x: x, y: 15)))
+                + (255 - Int(redChannel(native, width: w, x: x, y: 16)))
+            let ourBottomDark = (255 - Int(redChannel(ours, width: w, x: x, y: 15)))
+                + (255 - Int(redChannel(ours, width: w, x: x, y: 16)))
+            #expect(nativeBottomDark > 120)
+            #expect(ourBottomDark > 120)
+        }
+        // Body interior hole must stay white in both renderers.
+        #expect(redChannel(native, width: w, x: 12, y: 12) == 255)
+        #expect(redChannel(ours, width: w, x: 12, y: 12) == 255)
+
+        // Overall pixel parity against CoreGraphics across the entire 24x22 canvas.
+        var totalDiff = 0.0
+        var maxDiff = 0
+        var darkPixels = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                let n = Int(redChannel(native, width: w, x: x, y: y))
+                let o = Int(redChannel(ours, width: w, x: x, y: y))
+                if n < 250 { darkPixels += 1 }
+                let d = abs(n - o)
+                totalDiff += Double(d)
+                if d > maxDiff { maxDiff = d }
+            }
+        }
+        let meanDiff = totalDiff / Double(w * h)
+        #expect(darkPixels > 40)
+        #expect(meanDiff < 3.0)
+        #expect(maxDiff < 35)
+    }
 }
 #endif

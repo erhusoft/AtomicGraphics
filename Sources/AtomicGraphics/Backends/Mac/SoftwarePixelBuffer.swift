@@ -811,55 +811,83 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let maxY = Int(ceil(max(0, min(Double(height), allPoints.map(\.y).max() ?? 0))))
         guard minY < maxY else { return }
 
-        for y in minY..<maxY {
-            let scanY = Double(y) + 0.5
-            var crossings: [(x: Double, delta: Int)] = []
-            for points in subpaths where points.count > 1 {
-                for index in points.indices {
-                    let start = points[index]
-                    let end = points[(index + 1) % points.count]
-                    let upward = start.y <= scanY && end.y > scanY
-                    let downward = end.y <= scanY && start.y > scanY
-                    guard upward || downward else {
-                        continue
+        let minXBound = Int(floor(max(0, min(Double(width), allPoints.map(\.x).min() ?? 0))))
+        let maxXBound = Int(ceil(max(0, min(Double(width), allPoints.map(\.x).max() ?? 0))))
+        guard minXBound < maxXBound else { return }
+
+        let subSamples = 8
+        let invSamples = 1.0 / Double(subSamples)
+        let spanWidth = maxXBound - minXBound
+        var coverage = [Double](repeating: 0, count: spanWidth)
+        var crossings: [(x: Double, delta: Int)] = []
+
+        func accumulateSpan(left: Double, right: Double) {
+            let clampedLeft = max(Double(minXBound), min(Double(maxXBound), left))
+            let clampedRight = max(Double(minXBound), min(Double(maxXBound), right))
+            guard clampedLeft < clampedRight else { return }
+            let firstX = Int(floor(clampedLeft))
+            let lastX = min(maxXBound - 1, Int(floor(clampedRight - 1e-12)))
+            guard firstX <= lastX else { return }
+            if firstX == lastX {
+                coverage[firstX - minXBound] += (clampedRight - clampedLeft) * invSamples
+            } else {
+                coverage[firstX - minXBound] += (Double(firstX + 1) - clampedLeft) * invSamples
+                if firstX + 1 < lastX {
+                    for x in (firstX + 1)..<lastX {
+                        coverage[x - minXBound] += invSamples
                     }
-                    let fraction = (scanY - start.y) / (end.y - start.y)
-                    crossings.append((start.x + fraction * (end.x - start.x), upward ? 1 : -1))
+                }
+                coverage[lastX - minXBound] += (clampedRight - Double(lastX)) * invSamples
+            }
+        }
+
+        for y in minY..<maxY {
+            for i in 0..<spanWidth { coverage[i] = 0 }
+
+            for sample in 0..<subSamples {
+                let scanY = Double(y) + (Double(sample) + 0.5) * invSamples
+                crossings.removeAll(keepingCapacity: true)
+                for points in subpaths where points.count > 1 {
+                    for index in points.indices {
+                        let start = points[index]
+                        let end = points[(index + 1) % points.count]
+                        let upward = start.y <= scanY && end.y > scanY
+                        let downward = end.y <= scanY && start.y > scanY
+                        guard upward || downward else {
+                            continue
+                        }
+                        let fraction = (scanY - start.y) / (end.y - start.y)
+                        crossings.append((start.x + fraction * (end.x - start.x), upward ? 1 : -1))
+                    }
+                }
+
+                guard crossings.count > 1 else { continue }
+                crossings.sort { $0.x < $1.x }
+                if evenOdd {
+                    for index in stride(from: 0, to: crossings.count - 1, by: 2) {
+                        accumulateSpan(left: crossings[index].x, right: crossings[index + 1].x)
+                    }
+                } else {
+                    var winding = 0
+                    var spanStart: Double?
+                    for crossing in crossings {
+                        let wasInside = winding != 0
+                        winding += crossing.delta
+                        let isInside = winding != 0
+                        if !wasInside && isInside {
+                            spanStart = crossing.x
+                        } else if wasInside && !isInside, let left = spanStart {
+                            accumulateSpan(left: left, right: crossing.x)
+                            spanStart = nil
+                        }
+                    }
                 }
             }
 
-            crossings.sort { $0.x < $1.x }
-            guard crossings.count > 1 else { continue }
-            if evenOdd {
-                for index in stride(from: 0, to: crossings.count - 1, by: 2) {
-                    let left = crossings[index].x
-                    let right = crossings[index + 1].x
-                    let minX = Int(max(0, min(Double(width), ceil(left - 0.5))))
-                    let maxX = Int(max(0, min(Double(width), ceil(right - 0.5))))
-                    guard minX < maxX else { continue }
-                    for x in minX..<maxX {
-                        blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
-                    }
-                }
-            } else {
-                var winding = 0
-                var spanStart: Double?
-                for crossing in crossings {
-                    let wasInside = winding != 0
-                    winding += crossing.delta
-                    let isInside = winding != 0
-                    if !wasInside && isInside {
-                        spanStart = crossing.x
-                    } else if wasInside && !isInside, let left = spanStart {
-                        let minX = Int(max(0, min(Double(width), ceil(left - 0.5))))
-                        let maxX = Int(max(0, min(Double(width), ceil(crossing.x - 0.5))))
-                        if minX < maxX {
-                            for x in minX..<maxX {
-                                blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
-                            }
-                        }
-                        spanStart = nil
-                    }
+            for offset in 0..<spanWidth {
+                let cov = coverage[offset]
+                if cov > 0.001 {
+                    blendPixel(x: minXBound + offset, y: y, srcColor: color, srcAlpha: alpha * min(1.0, cov))
                 }
             }
         }
