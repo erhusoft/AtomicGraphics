@@ -677,7 +677,7 @@ void skb_glyphs(skb_ctx *s, int font, const uint16_t *glyphs, const double *posi
     points.resize((size_t)count);
     for (int i = 0; i < count; i++) points[(size_t)i] = SkPoint::Make((float)positions[i * 2], (float)positions[i * 2 + 1]);
     s->canvas->drawGlyphs(SkSpan<const SkGlyphID>(glyphs, (size_t)count), SkSpan<const SkPoint>(points.data(), (size_t)count),
-                          SkPoint::Make(x, y), s->fonts[(size_t)(font - 1)], skb_paint(s, r, g, b, a));
+                          SkPoint::Make(x, y), s->fonts[(size_t)(font - 1)], painting(s, r, g, b, a));
 }
 
 int skb_image_make(skb_ctx *s, const void *rgba, int width, int height, size_t rowBytes, int space) {
@@ -733,6 +733,17 @@ void skb_image_draw_part(skb_ctx *s, int image, int sx, int sy, int sw, int sh, 
     skb_mix(p, s->mode);
     if (tintA >= 0) p.setColorFilter(SkColorFilters::Blend(SkColor4f{tintR, tintG, tintB, tintA}, nullptr, SkBlendMode::kSrcIn));
     SkRect area = SkRect::MakeXYWH(x, y, w, h);
+    if (s->shader && tintA < 0 && tileW <= 0) {
+        sk_sp<SkImage> cut = part == picture->bounds() ? picture : SkImages::SubsetTextureFrom(s->context.get(), picture.get(), part);
+        if (!cut) return;
+        SkMatrix place = SkMatrix::RectToRect(SkRect::MakeWH((SkScalar)part.width(), (SkScalar)part.height()), area);
+        sk_sp<SkShader> maskShader = cut->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, sampling, place);
+        if (maskShader) {
+            p.setShader(SkShaders::Blend(SkBlendMode::kDstIn, s->shader, maskShader));
+            s->canvas->drawRect(area, p);
+            return;
+        }
+    }
     if (tileW > 0 && tileH > 0) {
         sk_sp<SkImage> cut = part == picture->bounds() ? picture : SkImages::SubsetTextureFrom(s->context.get(), picture.get(), part);
         if (!cut) return;
