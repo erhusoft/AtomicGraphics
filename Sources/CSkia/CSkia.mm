@@ -823,6 +823,10 @@ extern "C" void skb_stroke(skb_ctx *s, float width, int cap, int join, float mit
     s->canvas->drawPath(s->path.snapshot(), p);
 }
 
+extern "C" void skb_rect(skb_ctx *s, float x, float y, float w, float h, float r, float g, float b, float a) {
+    s->canvas->drawRect(SkRect::MakeXYWH(x, y, w, h), painting(s, r, g, b, a));
+}
+
 extern "C" void skb_oval(skb_ctx *s, float x, float y, float w, float h, float r, float g, float b, float a) {
     s->canvas->drawOval(SkRect::MakeXYWH(x, y, w, h), paint(s, r, g, b, a));
 }
@@ -838,6 +842,10 @@ extern "C" void skb_line(skb_ctx *s, float x0, float y0, float x1, float y1, flo
 extern "C" void skb_clip(skb_ctx *s, int evenOdd, int antialias) {
     s->path.setFillType(evenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
     s->canvas->clipPath(s->path.snapshot(), antialias != 0);
+}
+
+extern "C" void skb_clip_rect(skb_ctx *s, float x, float y, float w, float h, int antialias) {
+    s->canvas->clipRect(SkRect::MakeXYWH(x, y, w, h), SkClipOp::kIntersect, antialias != 0);
 }
 
 /// The font CoreText sets a text in: the named one, or the system's at `weight`, at its size.
@@ -1189,9 +1197,11 @@ void skb_path_close(skb_ctx *) {}
 void skb_path_oval(skb_ctx *, float, float, float, float) {}
 void skb_fill(skb_ctx *, int, float, float, float, float) {}
 void skb_stroke(skb_ctx *, float, int, int, float, const float *, int, float, float, float, float, float) {}
+void skb_rect(skb_ctx *, float, float, float, float, float, float, float, float) {}
 void skb_oval(skb_ctx *, float, float, float, float, float, float, float, float) {}
 void skb_line(skb_ctx *, float, float, float, float, float, int, float, float, float, float) {}
 void skb_clip(skb_ctx *, int, int) {}
+void skb_clip_rect(skb_ctx *, float, float, float, float, int) {}
 int skb_text(skb_ctx *, const char *, size_t, const char *, int, float, float, int, float, float, float, float, int,
              float, float, float, float) { return 0; }
 int skb_image_make(skb_ctx *, const void *, int, int, size_t, int) { return 0; }

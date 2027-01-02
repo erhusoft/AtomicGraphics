@@ -150,9 +150,11 @@ void skb_fill(skb_ctx *, int evenOdd, float r, float g, float b, float a);
 /// cap and join: 0 butt or miter, 1 round, 2 square or bevel.
 void skb_stroke(skb_ctx *, float width, int cap, int join, float miter, const float *dash, int dashCount, float phase,
                 float r, float g, float b, float a);
+void skb_rect(skb_ctx *, float x, float y, float w, float h, float r, float g, float b, float a);
 void skb_oval(skb_ctx *, float x, float y, float w, float h, float r, float g, float b, float a);
 void skb_line(skb_ctx *, float x0, float y0, float x1, float y1, float width, int cap, float r, float g, float b, float a);
 void skb_clip(skb_ctx *, int evenOdd, int antialias);
+void skb_clip_rect(skb_ctx *, float x, float y, float w, float h, int antialias);
 
 /// One line of text whose box is x, y, w, h; align 0 leading, 1 center, 2 trailing. With no font name it is the
 /// system's at `weight` (CoreText's, -1 to 1). Returns 0, drawing nothing, when the line does not fit the box.
