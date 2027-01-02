@@ -44,6 +44,8 @@ int skb_back_begin(skb_ctx *, int back, double scale);
 int skb_back_show(skb_ctx *, int back, void *metalLayer, void *bgra, size_t rowBytes);
 /// Copies the pixel rectangle (x, y, w, h) inside the kept surface `back` to (x + dx, y + dy) on the GPU.
 int skb_back_scroll(skb_ctx *, int back, int x, int y, int w, int h, int dx, int dy);
+/// Copies the premultiplied RGBA pixels of the kept surface `back` in its color space. Returns 0 on failure.
+int skb_back_read(skb_ctx *, int back, void *rgba, size_t rowBytes);
 /// Makes clear what the clip lets through.
 void skb_clear(skb_ctx *);
 

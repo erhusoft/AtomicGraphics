@@ -251,6 +251,16 @@ extern "C" int skb_back_show(skb_ctx *s, int back, void *metalLayer, void *bgra,
     return 1;
 }
 
+extern "C" int skb_back_read(skb_ctx *s, int back, void *rgba, size_t rowBytes) {
+    auto found = s->backs.find(back);
+    if (found == s->backs.end() || !rgba) return 0;
+    SkSurface *surface = found->second.get();
+    s->context->flushAndSubmit(surface, GrSyncCpu::kYes);
+    SkImageInfo info = SkImageInfo::Make(surface->width(), surface->height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType,
+                                         surface->imageInfo().refColorSpace());
+    return surface->readPixels(info, rgba, rowBytes, 0, 0) ? 1 : 0;
+}
+
 extern "C" void skb_clear(skb_ctx *s) { s->canvas->clear(SK_ColorTRANSPARENT); }
 extern "C" int skb_save_count(skb_ctx *s) { return s->canvas->getSaveCount(); }
 extern "C" void skb_restore_to(skb_ctx *s, int count) { s->canvas->restoreToCount(count); }
@@ -1175,6 +1185,7 @@ void skb_back_free(skb_ctx *, int) {}
 int skb_back_begin(skb_ctx *, int, double) { return 0; }
 int skb_back_show(skb_ctx *, int, void *, void *, size_t) { return 0; }
 int skb_back_scroll(skb_ctx *, int, int, int, int, int, int, int) { return 0; }
+int skb_back_read(skb_ctx *, int, void *, size_t) { return 0; }
 void skb_clear(skb_ctx *) {}
 int skb_save_count(skb_ctx *) { return 0; }
 void skb_restore_to(skb_ctx *, int) {}
