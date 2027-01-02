@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #if defined(_WIN32)
 
@@ -585,6 +586,127 @@ void D2DRenderTargetFillLinearGradient(
     }
 }
 
+static IDWriteFactory* D2DGetSharedDWriteFactory() {
+    static IDWriteFactory* dwriteFactory = NULL;
+    if (!dwriteFactory) {
+        HRESULT hr = DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED,
+            __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(&dwriteFactory)
+        );
+        if (FAILED(hr)) {
+            dwriteFactory = NULL;
+        }
+    }
+    return dwriteFactory;
+}
+
+void D2DFontFaceRetain(void* fontFace) {
+    if (fontFace) {
+        ((IDWriteFontFace*)fontFace)->AddRef();
+    }
+}
+
+void D2DFontFaceRelease(void* fontFace) {
+    if (fontFace) {
+        ((IDWriteFontFace*)fontFace)->Release();
+    }
+}
+
+void* D2DFontFaceCreateByName(const wchar_t* familyName) {
+    if (!familyName || familyName[0] == L'\0') return NULL;
+    IDWriteFactory* dwriteFactory = D2DGetSharedDWriteFactory();
+    if (!dwriteFactory) return NULL;
+
+    IDWriteFontCollection* collection = NULL;
+    if (FAILED(dwriteFactory->GetSystemFontCollection(&collection, FALSE)) || !collection) {
+        return NULL;
+    }
+
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    HRESULT hr = collection->FindFamilyName(familyName, &index, &exists);
+    if (FAILED(hr) || !exists) {
+        collection->Release();
+        return NULL;
+    }
+
+    IDWriteFontFamily* family = NULL;
+    hr = collection->GetFontFamily(index, &family);
+    collection->Release();
+    if (FAILED(hr) || !family) return NULL;
+
+    IDWriteFont* font = NULL;
+    hr = family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
+    family->Release();
+    if (FAILED(hr) || !font) return NULL;
+
+    IDWriteFontFace* face = NULL;
+    hr = font->CreateFontFace(&face);
+    font->Release();
+    if (FAILED(hr) || !face) return NULL;
+    return (void*)face;
+}
+
+uint16_t D2DFontFaceGetGlyphIndex(void* fontFace, uint32_t codePoint) {
+    if (!fontFace) return 0;
+    UINT32 cp = codePoint;
+    UINT16 glyphIndex = 0;
+    HRESULT hr = ((IDWriteFontFace*)fontFace)->GetGlyphIndices(&cp, 1, &glyphIndex);
+    return SUCCEEDED(hr) ? glyphIndex : 0;
+}
+
+void D2DRenderTargetDrawGlyphRun(
+    D2DRenderTargetRef target,
+    void* fontFace,
+    float fontSize,
+    const uint16_t* glyphs,
+    const D2DPoint* positions,
+    uint32_t count,
+    const double* matrix6,
+    D2DColor color
+) {
+    if (!target || !fontFace || !glyphs || !positions || count == 0 || !matrix6 || fontSize <= 0.0f) return;
+    ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
+
+    ID2D1SolidColorBrush* brush = NULL;
+    if (FAILED(rt->CreateSolidColorBrush(ToD2D1Color(color), &brush)) || !brush) return;
+
+    std::vector<FLOAT> advances(count, 0.0f);
+    std::vector<DWRITE_GLYPH_OFFSET> offsets(count);
+    for (uint32_t i = 0; i < count; i++) {
+        offsets[i].advanceOffset = (FLOAT)positions[i].x;
+        offsets[i].ascenderOffset = (FLOAT)positions[i].y;
+    }
+
+    DWRITE_GLYPH_RUN glyphRun = {};
+    glyphRun.fontFace = (IDWriteFontFace*)fontFace;
+    glyphRun.fontEmSize = fontSize;
+    glyphRun.glyphCount = count;
+    glyphRun.glyphIndices = glyphs;
+    glyphRun.glyphAdvances = advances.data();
+    glyphRun.glyphOffsets = offsets.data();
+    glyphRun.isSideways = FALSE;
+    glyphRun.bidiLevel = 0;
+
+    // CoreText glyph space has +Y upward; Direct2D DrawGlyphRun draws ascenders in -Y.
+    // Pre-multiplying by S(1, -1) flips D2D local space into CoreText Y-up before applying
+    // matrix6 (textMatrix * ctm) and the render target's existing transform.
+    D2D1_MATRIX_3X2_F saved;
+    rt->GetTransform(&saved);
+
+    D2D1_MATRIX_3X2_F combined = D2D1::Matrix3x2F(
+        (FLOAT)matrix6[0],  (FLOAT)matrix6[1],
+        (FLOAT)-matrix6[2], (FLOAT)-matrix6[3],
+        (FLOAT)matrix6[4],  (FLOAT)matrix6[5]
+    );
+    rt->SetTransform(combined * saved);
+    rt->DrawGlyphRun(D2D1::Point2F(0.0f, 0.0f), &glyphRun, brush, DWRITE_MEASURING_MODE_NATURAL);
+    rt->SetTransform(saved);
+
+    brush->Release();
+}
+
 #else
 
 D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factory, void* hwnd, D2DSize size) {
@@ -740,6 +862,26 @@ void D2DRenderTargetFillLinearGradient(
     D2DColor startColor,
     D2DColor endColor
 ) {
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+
+void D2DFontFaceRetain(void* fontFace) { (void)fontFace; }
+void D2DFontFaceRelease(void* fontFace) { (void)fontFace; }
+void* D2DFontFaceCreateByName(const wchar_t* familyName) { (void)familyName; return NULL; }
+uint16_t D2DFontFaceGetGlyphIndex(void* fontFace, uint32_t codePoint) { (void)fontFace; (void)codePoint; return 0; }
+void D2DRenderTargetDrawGlyphRun(
+    D2DRenderTargetRef target,
+    void* fontFace,
+    float fontSize,
+    const uint16_t* glyphs,
+    const D2DPoint* positions,
+    uint32_t count,
+    const double* matrix6,
+    D2DColor color
+) {
+    (void)fontFace; (void)fontSize; (void)glyphs; (void)positions; (void)count; (void)matrix6; (void)color;
     if (target) {
         ((StubD2DRenderTarget*)target)->commandCount++;
     }

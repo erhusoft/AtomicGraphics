@@ -90,6 +90,31 @@ void D2DRenderTargetFillLinearGradient(
     D2DColor endColor
 );
 
+/// Retains an `IDWriteFontFace*` (Windows only; no-op elsewhere).
+void D2DFontFaceRetain(void* fontFace);
+
+/// Releases an `IDWriteFontFace*` (Windows only; no-op elsewhere).
+void D2DFontFaceRelease(void* fontFace);
+
+/// Looks up a regular system font by family name and returns a retained `IDWriteFontFace*`, or NULL if not found.
+void* D2DFontFaceCreateByName(const wchar_t* familyName);
+
+/// Returns the glyph index for a Unicode code point in an `IDWriteFontFace*` (0 if missing or unavailable).
+uint16_t D2DFontFaceGetGlyphIndex(void* fontFace, uint32_t codePoint);
+
+/// Draws positioned glyphs of an `IDWriteFontFace*` with a 6-element CoreGraphics affine transform `[a, b, c, d, tx, ty]`
+/// mapping Y-up CoreText glyph space to the render target's coordinate space.
+void D2DRenderTargetDrawGlyphRun(
+    D2DRenderTargetRef target,
+    void* fontFace,
+    float fontSize,
+    const uint16_t* glyphs,
+    const D2DPoint* positions,
+    uint32_t count,
+    const double* matrix6,
+    D2DColor color
+);
+
 #ifdef __cplusplus
 }
 #endif

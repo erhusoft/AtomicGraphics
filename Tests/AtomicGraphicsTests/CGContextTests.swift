@@ -1,8 +1,10 @@
 import Testing
-import Foundation
 @testable import AtomicGraphics
 #if canImport(CDirect2D)
 import CDirect2D
+#endif
+#if os(Windows)
+import WinSDK
 #endif
 
 @Suite("CGContext")
@@ -154,5 +156,97 @@ struct CGContextTests {
         #expect(D2DGeometryFillContainsPoint(archGeo, D2DPoint(x: 32, y: 22)) == false)
         #expect(D2DGeometryFillContainsPoint(archGeo, D2DPoint(x: 32, y: 30)) == true)
     }
+
+    @Test func direct2DNativeTargetDrawsGlyphRunWithoutError() {
+        guard let font = CGFont("Segoe UI") ?? CGFont("Arial") else {
+            Issue.record("Expected system font on Windows")
+            return
+        }
+        let glyphA = font.glyph(for: "A")
+        let glyphB = font.glyph(for: "B")
+        #expect(glyphA != 0)
+        #expect(glyphB != 0)
+
+        let window = "STATIC".withCString(encodedAs: UTF16.self) {
+            CreateWindowExW(0, $0, nil, 0, 0, 0, 200, 100, nil, nil, GetModuleHandleW(nil), nil)
+        }
+        guard let window else {
+            Issue.record("Failed to create test window")
+            return
+        }
+        defer { DestroyWindow(window) }
+        guard let target = D2DNativeRenderTarget(hwnd: UnsafeMutableRawPointer(window), size: CGSize(width: 200, height: 100)) else {
+            Issue.record("Failed to create D2DNativeRenderTarget")
+            return
+        }
+        let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: 200, height: 100), renderTarget: target)
+        target.beginDraw()
+        target.clear(color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.setFont(font)
+        ctx.setFontSize(18)
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textPosition = CGPoint(x: 10, y: 40)
+        ctx.showGlyphs([glyphA, glyphB], at: [CGPoint(x: 0, y: 0), CGPoint(x: 12, y: 0)])
+        ctx.flush()
+        #expect(target.endDraw() == true)
+    }
     #endif
+
+    @Test func textMatrixAndShowGlyphsPreserveOrderAndTransforms() {
+        final class RecordingBackend: D2DRenderTargetBackend, @unchecked Sendable {
+            var size = CGSize(width: 100, height: 100)
+            var isDrawing = true
+            var log: [String] = []
+            var recordedRuns: [CGContext.GlyphRunCommand] = []
+            func beginDraw() { isDrawing = true }
+            func endDraw() -> Bool { isDrawing = false; return true }
+            func clear(color: CGColor) {}
+            func resize(size: CGSize) { self.size = size }
+            func execute(commands: [CGContext.DrawingCommand]) {
+                log.append("cmds:\(commands.count)")
+            }
+            func drawGlyphRun(_ run: CGContext.GlyphRunCommand) {
+                log.append("glyphs:\(run.glyphs.count)")
+                recordedRuns.append(run)
+            }
+        }
+
+        let backend = RecordingBackend()
+        let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: 100, height: 100), renderTarget: backend)
+        let font = CGFont(nativeFace: nil, fullName: "TestFont")
+
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.3, blue: 0.4, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+
+        ctx.saveGState()
+        ctx.translateBy(x: 10, y: 50)
+        ctx.setFont(font)
+        ctx.setFontSize(14)
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textPosition = CGPoint(x: 4, y: -6)
+        ctx.showGlyphs([65, 66], at: [CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 0)])
+        ctx.restoreGState()
+
+        // font/fontSize are restored by restoreGState, while textMatrix/textPosition persist.
+        #expect(ctx.font == nil)
+        #expect(ctx.fontSize == 12.0)
+        #expect(abs(ctx.textPosition.x - 4) < 1e-9)
+        #expect(abs(ctx.textPosition.y - (-6)) < 1e-9)
+
+        ctx.fill(CGRect(x: 30, y: 30, width: 10, height: 10))
+
+        ctx.execute(on: backend, translatedBy: CGPoint(x: 100, y: 200))
+        #expect(backend.log == ["cmds:1", "glyphs:2", "cmds:1"])
+        #expect(backend.recordedRuns.count == 1)
+        if let run = backend.recordedRuns.first {
+            // textMatrix(scale(1, -1), t(4, -6)) * ctm(t(10, 50)) * offset(100, 200)
+            // => a=1, d=-1, tx=114, ty=244
+            #expect(abs(run.transform.a - 1) < 1e-9)
+            #expect(abs(run.transform.d - (-1)) < 1e-9)
+            #expect(abs(run.transform.tx - 114) < 1e-9)
+            #expect(abs(run.transform.ty - 244) < 1e-9)
+            #expect(run.fontSize == 14)
+        }
+    }
 }

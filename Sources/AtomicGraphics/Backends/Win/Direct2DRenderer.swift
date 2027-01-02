@@ -240,6 +240,35 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 
     public func executeCommands() {}
 
+    public func drawGlyphRun(_ run: CGContext.GlyphRunCommand) {
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget, isDrawing,
+              let face = run.font.nativeFace,
+              !run.glyphs.isEmpty, run.glyphs.count == run.positions.count else { return }
+        var d2dCol = run.color.d2dColor
+        if run.alpha < 1.0 { d2dCol.a *= run.alpha }
+        let d2dPositions = run.positions.map { D2DPoint(x: $0.x, y: $0.y) }
+        let m = run.transform
+        let matrix6: [Double] = [m.a, m.b, m.c, m.d, m.tx, m.ty]
+        run.glyphs.withUnsafeBufferPointer { glyphBuf in
+            d2dPositions.withUnsafeBufferPointer { posBuf in
+                matrix6.withUnsafeBufferPointer { matBuf in
+                    D2DRenderTargetDrawGlyphRun(
+                        rt,
+                        face,
+                        Float(run.fontSize),
+                        glyphBuf.baseAddress,
+                        posBuf.baseAddress,
+                        UInt32(run.glyphs.count),
+                        matBuf.baseAddress,
+                        d2dCol
+                    )
+                }
+            }
+        }
+        #endif
+    }
+
     public func execute(commands: [CGContext.DrawingCommand]) {
         #if canImport(CDirect2D)
         guard let rt = renderTarget, isDrawing else { return }

@@ -7,8 +7,33 @@ public final class CGContext: @unchecked Sendable {
     public var lineWidth: Double = 1.0
     public var alpha: Double = 1.0
     public var transform: CGAffineTransform = .identity
+    public var font: CGFont? = nil
+    public var fontSize: Double = 12.0
 
-    private var gstateStack: [(fill: CGColor, stroke: CGColor, width: Double, alpha: Double, transform: CGAffineTransform)] = []
+    /// The text matrix mapping text space to user space (`CoreGraphics.CGContext.textMatrix`).
+    /// As in CoreGraphics, `textMatrix` is NOT part of the saved graphics state (`saveGState`/`restoreGState`).
+    public var textMatrix: CGAffineTransform = .identity
+
+    /// The current text position (`CoreGraphics.CGContext.textPosition`), stored in `textMatrix.tx`/`ty`.
+    public var textPosition: CGPoint {
+        get { CGPoint(x: textMatrix.tx, y: textMatrix.ty) }
+        set {
+            textMatrix.tx = newValue.x
+            textMatrix.ty = newValue.y
+        }
+    }
+
+    private struct GState {
+        var fill: CGColor
+        var stroke: CGColor
+        var width: Double
+        var alpha: Double
+        var transform: CGAffineTransform
+        var font: CGFont?
+        var fontSize: Double
+    }
+
+    private var gstateStack: [GState] = []
 
     public weak var renderTarget: (any D2DRenderTargetBackend)?
 
@@ -18,7 +43,15 @@ public final class CGContext: @unchecked Sendable {
     }
 
     public func saveGState() {
-        gstateStack.append((fillColor, strokeColor, lineWidth, alpha, transform))
+        gstateStack.append(GState(
+            fill: fillColor,
+            stroke: strokeColor,
+            width: lineWidth,
+            alpha: alpha,
+            transform: transform,
+            font: font,
+            fontSize: fontSize
+        ))
     }
 
     public func restoreGState() {
@@ -28,12 +61,16 @@ public final class CGContext: @unchecked Sendable {
         self.lineWidth = state.width
         self.alpha = state.alpha
         self.transform = state.transform
+        self.font = state.font
+        self.fontSize = state.fontSize
     }
 
     public func setFillColor(_ color: CGColor) { self.fillColor = color }
     public func setStrokeColor(_ color: CGColor) { self.strokeColor = color }
     public func setLineWidth(_ width: Double) { self.lineWidth = width }
     public func setAlpha(_ alpha: Double) { self.alpha = alpha }
+    public func setFont(_ font: CGFont) { self.font = font }
+    public func setFontSize(_ size: Double) { self.fontSize = size }
 
     public var ctm: CGAffineTransform { transform }
 
@@ -368,10 +405,60 @@ public final class CGContext: @unchecked Sendable {
         case endBlendLayer
     }
 
+    /// A positioned run of glyphs recorded by `showGlyphs(_:at:)`.
+    public struct GlyphRunCommand: Sendable, Equatable {
+        public var font: CGFont
+        public var fontSize: Double
+        public var glyphs: [CGGlyph]
+        public var positions: [CGPoint]
+        /// Combined transform mapping CoreText Y-up glyph space to target space (`textMatrix.concatenating(ctm)`).
+        public var transform: CGAffineTransform
+        public var color: CGColor
+        public var alpha: Double
+
+        public init(
+            font: CGFont,
+            fontSize: Double,
+            glyphs: [CGGlyph],
+            positions: [CGPoint],
+            transform: CGAffineTransform,
+            color: CGColor,
+            alpha: Double
+        ) {
+            self.font = font
+            self.fontSize = fontSize
+            self.glyphs = glyphs
+            self.positions = positions
+            self.transform = transform
+            self.color = color
+            self.alpha = alpha
+        }
+    }
+
     public private(set) var drawingCommands: [DrawingCommand] = []
+    public private(set) var glyphRuns: [GlyphRunCommand] = []
+    private var indexedGlyphRuns: [(commandIndex: Int, run: GlyphRunCommand)] = []
+
+    /// Records positioned glyphs of the current `font` and `fontSize` (`CoreGraphics.CGContext.showGlyphs(_:at:)`).
+    public func showGlyphs(_ glyphs: [CGGlyph], at positions: [CGPoint]) {
+        guard let font, fontSize > 0, !glyphs.isEmpty, glyphs.count == positions.count else { return }
+        let run = GlyphRunCommand(
+            font: font,
+            fontSize: fontSize,
+            glyphs: glyphs,
+            positions: positions,
+            transform: textMatrix.concatenating(transform),
+            color: fillColor,
+            alpha: alpha
+        )
+        glyphRuns.append(run)
+        indexedGlyphRuns.append((drawingCommands.count, run))
+    }
 
     public func clearCommands() {
         drawingCommands.removeAll(keepingCapacity: true)
+        glyphRuns.removeAll(keepingCapacity: true)
+        indexedGlyphRuns.removeAll(keepingCapacity: true)
     }
 
     public func fillRoundedRect(in rect: CGRect, cornerRadius: Double) {
@@ -398,9 +485,80 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.drawText(text, effectiveRect, fontName, effectiveSize, fillColor))
     }
 
+    /// Replays all recorded drawing commands and glyph runs onto `target` in exact paint order,
+    /// optionally translated by `offset`.
+    public func execute(on target: any D2DRenderTargetBackend, translatedBy offset: CGPoint = .zero) {
+        let hasOffset = offset.x != 0 || offset.y != 0
+        let commands = hasOffset
+            ? drawingCommands.map { Self.translated($0, by: offset) }
+            : drawingCommands
+        if indexedGlyphRuns.isEmpty {
+            if !commands.isEmpty {
+                target.execute(commands: commands)
+            }
+            return
+        }
+        let shift = CGAffineTransform(translationX: offset.x, y: offset.y)
+        var cursor = 0
+        for entry in indexedGlyphRuns {
+            if entry.commandIndex > cursor {
+                target.execute(commands: Array(commands[cursor..<entry.commandIndex]))
+                cursor = entry.commandIndex
+            }
+            var run = entry.run
+            if hasOffset {
+                run.transform = run.transform.concatenating(shift)
+            }
+            target.drawGlyphRun(run)
+        }
+        if cursor < commands.count {
+            target.execute(commands: Array(commands[cursor..<commands.count]))
+        }
+    }
+
+    private static func translated(_ command: DrawingCommand, by offset: CGPoint) -> DrawingCommand {
+        let shift = CGAffineTransform(translationX: offset.x, y: offset.y)
+        func movedPoint(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + offset.x, y: p.y + offset.y) }
+        func movedRect(_ r: CGRect) -> CGRect { CGRect(x: r.origin.x + offset.x, y: r.origin.y + offset.y, width: r.size.width, height: r.size.height) }
+        func movedPolygon(_ poly: [CGPoint]) -> [CGPoint] { poly.map(movedPoint) }
+        switch command {
+        case .fillRect(let r, let c, let a): return .fillRect(movedRect(r), c, a)
+        case .strokeRect(let r, let c, let w, let a): return .strokeRect(movedRect(r), c, w, a)
+        case .fillRoundedRect(let r, let rx, let ry, let c, let a): return .fillRoundedRect(movedRect(r), rx, ry, c, a)
+        case .fillEllipse(let r, let c, let a): return .fillEllipse(movedRect(r), c, a)
+        case .strokeEllipse(let r, let c, let w, let a): return .strokeEllipse(movedRect(r), c, w, a)
+        case .fillPath(let p, let c, let a): return .fillPath(p.transformed(by: shift), c, a)
+        case .strokePath(let p, let c, let w, let a): return .strokePath(p.transformed(by: shift), c, w, a)
+        case .drawText(let t, let r, let f, let s, let c): return .drawText(t, movedRect(r), f, s, c)
+        case .pushClip(let r): return .pushClip(movedRect(r))
+        case .pushClipPolygons(let polys): return .pushClipPolygons(polys.map(movedPolygon))
+        case .popClip: return .popClip
+        case .fillLinearGradient(let r, let s, let e, let stops, let a):
+            return .fillLinearGradient(movedRect(r), start: movedPoint(s), end: movedPoint(e), stops: stops, alpha: a)
+        case .fillRadialGradient(let r, let c, let sr, let er, let stops, let a):
+            return .fillRadialGradient(movedRect(r), center: movedPoint(c), startRadius: sr, endRadius: er, stops: stops, alpha: a)
+        case .fillAngularGradient(let r, let c, let sa, let ea, let stops, let a):
+            return .fillAngularGradient(movedRect(r), center: movedPoint(c), startAngle: sa, endAngle: ea, stops: stops, alpha: a)
+        case .fillEllipticalGradient(let r, let c, let sf, let ef, let stops, let a):
+            return .fillEllipticalGradient(movedRect(r), center: movedPoint(c), startFraction: sf, endFraction: ef, stops: stops, alpha: a)
+        case .strokeLinearGradient(let polys, let w, let s, let e, let stops, let a):
+            return .strokeLinearGradient(polys.map(movedPolygon), lineWidth: w, start: movedPoint(s), end: movedPoint(e), stops: stops, alpha: a)
+        case .strokeAngularGradient(let polys, let w, let c, let sa, let ea, let stops, let a):
+            return .strokeAngularGradient(polys.map(movedPolygon), lineWidth: w, center: movedPoint(c), startAngle: sa, endAngle: ea, stops: stops, alpha: a)
+        case .strokeEllipticalGradient(let polys, let w, let r, let c, let sf, let ef, let stops, let a):
+            return .strokeEllipticalGradient(polys.map(movedPolygon), lineWidth: w, rect: movedRect(r), center: movedPoint(c), startFraction: sf, endFraction: ef, stops: stops, alpha: a)
+        case .strokeRadialGradient(let polys, let w, let c, let sr, let er, let stops, let a):
+            return .strokeRadialGradient(polys.map(movedPolygon), lineWidth: w, center: movedPoint(c), startRadius: sr, endRadius: er, stops: stops, alpha: a)
+        case .beginBlur(let radius): return .beginBlur(radius: radius)
+        case .endBlur: return .endBlur
+        case .beginBlendLayer(let mode): return .beginBlendLayer(mode)
+        case .endBlendLayer: return .endBlendLayer
+        }
+    }
+
     public func flush() {
         if let rt = renderTarget {
-            rt.execute(commands: drawingCommands)
+            execute(on: rt)
             rt.executeCommands()
         }
         clearCommands()

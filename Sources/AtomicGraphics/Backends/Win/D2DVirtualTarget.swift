@@ -33,6 +33,11 @@ public final class D2DVirtualRenderTarget: D2DRenderTargetBackend, @unchecked Se
         executedCommandCount += commands.count
     }
 
+    public func drawGlyphRun(_ run: CGContext.GlyphRunCommand) {
+        guard isDrawing else { return }
+        executedCommandCount += 1
+    }
+
     public func executeCommands() {
         guard isDrawing else { return }
         executedCommandCount += 1

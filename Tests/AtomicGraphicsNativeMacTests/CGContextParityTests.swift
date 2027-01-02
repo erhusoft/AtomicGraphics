@@ -278,5 +278,34 @@ struct CGContextParityTests {
         #expect(greenChannel(native, width: w, x: 32, y: 34) == 0)
         #expect(greenChannel(ours, width: w, x: 32, y: 34) == 0)
     }
+
+    @Test func textMatrixAndTextPositionMatchCoreGraphicsBehavior() {
+        let (native, buffer) = makeNativeContext()
+        defer { buffer.deallocate() }
+        let ours = AtomicGraphics.CGContext(bounds: AtomicGraphics.CGRect(x: 0, y: 0, width: 64, height: 64))
+
+        // Initial textMatrix is identity and textPosition is (0, 0).
+        expectSameTransform(ours.textMatrix, native.textMatrix)
+        #expect(abs(ours.textPosition.x - Double(native.textPosition.x)) < 1e-9)
+        #expect(abs(ours.textPosition.y - Double(native.textPosition.y)) < 1e-9)
+
+        // Setting textPosition updates tx/ty of textMatrix without changing linear part.
+        native.textMatrix = CoreGraphics.CGAffineTransform(scaleX: 1, y: -1)
+        ours.textMatrix = AtomicGraphics.CGAffineTransform(scaleX: 1, y: -1)
+        native.textPosition = CoreGraphics.CGPoint(x: 15, y: 42)
+        ours.textPosition = AtomicGraphics.CGPoint(x: 15, y: 42)
+        expectSameTransform(ours.textMatrix, native.textMatrix)
+
+        // saveGState / restoreGState MUST NOT save or restore textMatrix / textPosition!
+        native.saveGState()
+        ours.saveGState()
+        native.textPosition = CoreGraphics.CGPoint(x: 33, y: 12)
+        ours.textPosition = AtomicGraphics.CGPoint(x: 33, y: 12)
+        native.restoreGState()
+        ours.restoreGState()
+        expectSameTransform(ours.textMatrix, native.textMatrix)
+        #expect(abs(ours.textPosition.x - 33) < 1e-9)
+        #expect(abs(ours.textPosition.y - 12) < 1e-9)
+    }
 }
 #endif
