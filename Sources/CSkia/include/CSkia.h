@@ -42,6 +42,8 @@ int skb_back_begin(skb_ctx *, int back, double scale);
 /// Copies a kept surface to the next drawable of the layer and shows it; with `bgra`, also copies the BGRA pixels once the
 /// GPU finished them. Returns 0 when there is no drawable.
 int skb_back_show(skb_ctx *, int back, void *metalLayer, void *bgra, size_t rowBytes);
+/// Copies the pixel rectangle (x, y, w, h) inside the kept surface `back` to (x + dx, y + dy) on the GPU.
+int skb_back_scroll(skb_ctx *, int back, int x, int y, int w, int h, int dx, int dy);
 /// Makes clear what the clip lets through.
 void skb_clear(skb_ctx *);
 

@@ -187,6 +187,27 @@ extern "C" int skb_back_make(skb_ctx *s, int width, int height, int space) {
 
 extern "C" void skb_back_free(skb_ctx *s, int back) { s->backs.erase(back); }
 
+extern "C" int skb_back_scroll(skb_ctx *s, int back, int x, int y, int w, int h, int dx, int dy) {
+    if (w <= 0 || h <= 0 || (dx == 0 && dy == 0)) return 0;
+    auto found = s->backs.find(back);
+    if (found == s->backs.end()) return 0;
+    sk_sp<SkSurface> surface = found->second;
+    SkIRect bounds = SkIRect::MakeWH(surface->width(), surface->height());
+    SkIRect src = SkIRect::MakeXYWH(x, y, w, h);
+    if (!src.intersect(bounds) || src.isEmpty()) return 0;
+    sk_sp<SkImage> copy = surface->makeImageSnapshot(src);
+    if (!copy) return 0;
+    SkCanvas *c = surface->getCanvas();
+    c->save();
+    c->resetMatrix();
+    c->clipIRect(bounds);
+    SkPaint p;
+    p.setBlendMode(SkBlendMode::kSrc);
+    c->drawImage(copy, src.x() + dx, src.y() + dy, SkSamplingOptions(), &p);
+    c->restore();
+    return 1;
+}
+
 extern "C" int skb_back_begin(skb_ctx *s, int back, double scale) {
     auto found = s->backs.find(back);
     if (found == s->backs.end()) return 0;
@@ -1029,6 +1050,7 @@ int skb_back_make(skb_ctx *, int, int, int) { return 0; }
 void skb_back_free(skb_ctx *, int) {}
 int skb_back_begin(skb_ctx *, int, double) { return 0; }
 int skb_back_show(skb_ctx *, int, void *, void *, size_t) { return 0; }
+int skb_back_scroll(skb_ctx *, int, int, int, int, int, int, int) { return 0; }
 void skb_clear(skb_ctx *) {}
 int skb_save_count(skb_ctx *) { return 0; }
 void skb_restore_to(skb_ctx *, int) {}
