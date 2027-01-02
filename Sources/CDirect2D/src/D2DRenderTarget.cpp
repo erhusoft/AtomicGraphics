@@ -6,6 +6,8 @@
 #include <vector>
 
 #if defined(_WIN32)
+#include <wincodec.h>
+#include <objbase.h>
 
 namespace {
 
@@ -154,9 +156,22 @@ struct HwndSurface {
     }
 };
 
+struct WicOffscreenSurface {
+    IWICBitmap* bitmap = nullptr;
+    ID2D1RenderTarget* rt = nullptr;
+    UINT width = 0;
+    UINT height = 0;
+
+    ~WicOffscreenSurface() {
+        if (rt) { rt->Release(); rt = nullptr; }
+        if (bitmap) { bitmap->Release(); bitmap = nullptr; }
+    }
+};
+
 std::mutex g_mutex;
 SharedD2DDevice g_shared;
 std::unordered_map<void*, HwndSurface*> g_surfaces;
+std::unordered_map<void*, WicOffscreenSurface*> g_wicSurfaces;
 
 } // namespace
 
@@ -238,12 +253,19 @@ D2DRenderTargetRef D2DRenderTargetCreateHwnd(D2DFactoryRef factoryRef, void* hwn
 void D2DRenderTargetRelease(D2DRenderTargetRef target) {
     if (!target) return;
     HwndSurface* owned = nullptr;
+    WicOffscreenSurface* wicOwned = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         auto it = g_surfaces.find(target);
         if (it != g_surfaces.end()) {
             owned = it->second;
             g_surfaces.erase(it);
+        } else {
+            auto wit = g_wicSurfaces.find(target);
+            if (wit != g_wicSurfaces.end()) {
+                wicOwned = wit->second;
+                g_wicSurfaces.erase(wit);
+            }
         }
     }
     if (owned) {
@@ -253,6 +275,10 @@ void D2DRenderTargetRelease(D2DRenderTargetRef target) {
             std::lock_guard<std::mutex> lock(g_mutex);
             if (g_shared.dcompDevice) g_shared.dcompDevice->Commit();
         }
+        return;
+    }
+    if (wicOwned) {
+        delete wicOwned;
         return;
     }
     ((ID2D1RenderTarget*)target)->Release();
@@ -656,7 +682,27 @@ uint16_t D2DFontFaceGetGlyphIndex(void* fontFace, uint32_t codePoint) {
     return SUCCEEDED(hr) ? glyphIndex : 0;
 }
 
-void D2DRenderTargetDrawGlyphRun(
+void D2DRenderTargetSetAntialiasMode(D2DRenderTargetRef target, bool antialiased) {
+    if (!target) return;
+    ((ID2D1RenderTarget*)target)->SetAntialiasMode(
+        antialiased ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED
+    );
+}
+
+void D2DRenderTargetSetTextAntialiasMode(D2DRenderTargetRef target, int32_t mode) {
+    if (!target) return;
+    D2D1_TEXT_ANTIALIAS_MODE d2dMode = D2D1_TEXT_ANTIALIAS_MODE_DEFAULT;
+    if (mode == 0) {
+        d2dMode = D2D1_TEXT_ANTIALIAS_MODE_ALIASED;
+    } else if (mode == 1) {
+        d2dMode = D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE;
+    } else {
+        d2dMode = D2D1_TEXT_ANTIALIAS_MODE_DEFAULT;
+    }
+    ((ID2D1RenderTarget*)target)->SetTextAntialiasMode(d2dMode);
+}
+
+void D2DRenderTargetDrawGlyphRunWithMode(
     D2DRenderTargetRef target,
     void* fontFace,
     float fontSize,
@@ -664,7 +710,8 @@ void D2DRenderTargetDrawGlyphRun(
     const D2DPoint* positions,
     uint32_t count,
     const double* matrix6,
-    D2DColor color
+    D2DColor color,
+    int32_t measuringMode
 ) {
     if (!target || !fontFace || !glyphs || !positions || count == 0 || !matrix6 || fontSize <= 0.0f) return;
     ID2D1RenderTarget* rt = (ID2D1RenderTarget*)target;
@@ -689,6 +736,13 @@ void D2DRenderTargetDrawGlyphRun(
     glyphRun.isSideways = FALSE;
     glyphRun.bidiLevel = 0;
 
+    DWRITE_MEASURING_MODE dwriteMode = DWRITE_MEASURING_MODE_NATURAL;
+    if (measuringMode == 1) {
+        dwriteMode = DWRITE_MEASURING_MODE_GDI_CLASSIC;
+    } else if (measuringMode == 2) {
+        dwriteMode = DWRITE_MEASURING_MODE_GDI_NATURAL;
+    }
+
     // CoreText glyph space has +Y upward; Direct2D DrawGlyphRun draws ascenders in -Y.
     // Pre-multiplying by S(1, -1) flips D2D local space into CoreText Y-up before applying
     // matrix6 (textMatrix * ctm) and the render target's existing transform.
@@ -701,10 +755,93 @@ void D2DRenderTargetDrawGlyphRun(
         (FLOAT)matrix6[4],  (FLOAT)matrix6[5]
     );
     rt->SetTransform(combined * saved);
-    rt->DrawGlyphRun(D2D1::Point2F(0.0f, 0.0f), &glyphRun, brush, DWRITE_MEASURING_MODE_NATURAL);
+    rt->DrawGlyphRun(D2D1::Point2F(0.0f, 0.0f), &glyphRun, brush, dwriteMode);
     rt->SetTransform(saved);
 
     brush->Release();
+}
+
+void D2DRenderTargetDrawGlyphRun(
+    D2DRenderTargetRef target,
+    void* fontFace,
+    float fontSize,
+    const uint16_t* glyphs,
+    const D2DPoint* positions,
+    uint32_t count,
+    const double* matrix6,
+    D2DColor color
+) {
+    D2DRenderTargetDrawGlyphRunWithMode(target, fontFace, fontSize, glyphs, positions, count, matrix6, color, 0);
+}
+
+D2DRenderTargetRef D2DRenderTargetCreateWicOffscreen(int32_t width, int32_t height) {
+    if (width <= 0 || height <= 0) return NULL;
+    ID2D1Factory1* d2dFactory = D2DGetSharedFactory();
+    if (!d2dFactory) return NULL;
+
+    (void)CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IWICImagingFactory* wicFactory = NULL;
+    HRESULT hr = CoCreateInstance(
+        CLSID_WICImagingFactory,
+        NULL,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&wicFactory)
+    );
+    if (FAILED(hr) || !wicFactory) return NULL;
+
+    IWICBitmap* wicBitmap = NULL;
+    hr = wicFactory->CreateBitmap(
+        (UINT)width,
+        (UINT)height,
+        GUID_WICPixelFormat32bppPBGRA,
+        WICBitmapCacheOnLoad,
+        &wicBitmap
+    );
+    wicFactory->Release();
+    if (FAILED(hr) || !wicBitmap) return NULL;
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f,
+        96.0f
+    );
+    ID2D1RenderTarget* rt = NULL;
+    hr = d2dFactory->CreateWicBitmapRenderTarget(wicBitmap, props, &rt);
+    if (FAILED(hr) || !rt) {
+        wicBitmap->Release();
+        return NULL;
+    }
+
+    auto* surface = new WicOffscreenSurface();
+    surface->bitmap = wicBitmap;
+    surface->rt = rt;
+    surface->width = (UINT)width;
+    surface->height = (UINT)height;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_wicSurfaces[(void*)rt] = surface;
+    }
+    return (D2DRenderTargetRef)rt;
+}
+
+bool D2DRenderTargetReadWicPixels(D2DRenderTargetRef target, uint8_t* outBGRA, uint32_t rowBytes) {
+    if (!target || !outBGRA) return false;
+    IWICBitmap* bitmap = nullptr;
+    UINT w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_wicSurfaces.find(target);
+        if (it == g_wicSurfaces.end() || !it->second || !it->second->bitmap) return false;
+        bitmap = it->second->bitmap;
+        w = it->second->width;
+        h = it->second->height;
+        bitmap->AddRef();
+    }
+    WICRect rect = { 0, 0, (INT)w, (INT)h };
+    HRESULT hr = bitmap->CopyPixels(&rect, rowBytes, rowBytes * h, outBGRA);
+    bitmap->Release();
+    return SUCCEEDED(hr);
 }
 
 #else
@@ -871,6 +1008,34 @@ void D2DFontFaceRetain(void* fontFace) { (void)fontFace; }
 void D2DFontFaceRelease(void* fontFace) { (void)fontFace; }
 void* D2DFontFaceCreateByName(const wchar_t* familyName) { (void)familyName; return NULL; }
 uint16_t D2DFontFaceGetGlyphIndex(void* fontFace, uint32_t codePoint) { (void)fontFace; (void)codePoint; return 0; }
+void D2DRenderTargetSetAntialiasMode(D2DRenderTargetRef target, bool antialiased) {
+    (void)antialiased;
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+void D2DRenderTargetSetTextAntialiasMode(D2DRenderTargetRef target, int32_t mode) {
+    (void)mode;
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
+void D2DRenderTargetDrawGlyphRunWithMode(
+    D2DRenderTargetRef target,
+    void* fontFace,
+    float fontSize,
+    const uint16_t* glyphs,
+    const D2DPoint* positions,
+    uint32_t count,
+    const double* matrix6,
+    D2DColor color,
+    int32_t measuringMode
+) {
+    (void)fontFace; (void)fontSize; (void)glyphs; (void)positions; (void)count; (void)matrix6; (void)color; (void)measuringMode;
+    if (target) {
+        ((StubD2DRenderTarget*)target)->commandCount++;
+    }
+}
 void D2DRenderTargetDrawGlyphRun(
     D2DRenderTargetRef target,
     void* fontFace,
@@ -881,10 +1046,15 @@ void D2DRenderTargetDrawGlyphRun(
     const double* matrix6,
     D2DColor color
 ) {
-    (void)fontFace; (void)fontSize; (void)glyphs; (void)positions; (void)count; (void)matrix6; (void)color;
-    if (target) {
-        ((StubD2DRenderTarget*)target)->commandCount++;
-    }
+    D2DRenderTargetDrawGlyphRunWithMode(target, fontFace, fontSize, glyphs, positions, count, matrix6, color, 0);
+}
+D2DRenderTargetRef D2DRenderTargetCreateWicOffscreen(int32_t width, int32_t height) {
+    (void)width; (void)height;
+    return NULL;
+}
+bool D2DRenderTargetReadWicPixels(D2DRenderTargetRef target, uint8_t* outBGRA, uint32_t rowBytes) {
+    (void)target; (void)outBGRA; (void)rowBytes;
+    return false;
 }
 
 #endif

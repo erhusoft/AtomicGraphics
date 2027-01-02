@@ -7,6 +7,7 @@ public protocol D2DRenderTargetBackend: AnyObject, Sendable {
     func resize(size: CGSize)
     func execute(commands: [CGContext.DrawingCommand])
     func drawGlyphRun(_ run: CGContext.GlyphRunCommand)
+    func setAntialiasState(_ state: CGContext.AntialiasState)
     func executeCommands()
     func pushClip(rect: CGRect)
     func popClip()
@@ -21,6 +22,7 @@ public protocol D2DRenderTargetBackend: AnyObject, Sendable {
 
 extension D2DRenderTargetBackend {
     public func drawGlyphRun(_ run: CGContext.GlyphRunCommand) {}
+    public func setAntialiasState(_ state: CGContext.AntialiasState) {}
     public func executeCommands() {}
     public func pushClip(rect: CGRect) {}
     public func popClip() {}

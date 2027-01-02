@@ -14,6 +14,7 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
     #endif
     public private(set) var size: CGSize
     public private(set) var isDrawing: Bool = false
+    private var antialiasState: CGContext.AntialiasState = .default
 
     public init?(hwnd: UnsafeMutableRawPointer, size: CGSize) {
         self.size = size
@@ -43,6 +44,30 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 
     /// Whether it draws in a see-through window.
     public var isLayered: Bool { layered != nil }
+
+    /// Creates a software/WIC offscreen Direct2D render target for pixel readback and tests.
+    public init?(offscreenSize size: CGSize) {
+        self.size = size
+        guard let fact = D2DFactoryCreate() else { return nil }
+        self.factory = fact
+        guard let rt = D2DRenderTargetCreateWicOffscreen(Int32(max(1, Int(size.width.rounded()))), Int32(max(1, Int(size.height.rounded())))) else {
+            return nil
+        }
+        self.renderTarget = rt
+    }
+
+    /// Reads premultiplied BGRA8 pixels from an offscreen render target created with `init?(offscreenSize:)`.
+    public func readOffscreenBGRA() -> [UInt8]? {
+        guard let rt = renderTarget else { return nil }
+        let w = max(1, Int(size.width.rounded()))
+        let h = max(1, Int(size.height.rounded()))
+        let rowBytes = UInt32(w * 4)
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = bytes.withUnsafeMutableBufferPointer { buf in
+            D2DRenderTargetReadWicPixels(rt, buf.baseAddress, rowBytes)
+        }
+        return ok ? bytes : nil
+    }
 
     /// The ID2D1RenderTarget, for what draws in it by itself.
     public var native: UnsafeMutableRawPointer? { renderTarget }
@@ -240,6 +265,23 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
 
     public func executeCommands() {}
 
+    public func setAntialiasState(_ state: CGContext.AntialiasState) {
+        antialiasState = state
+        #if canImport(CDirect2D)
+        guard let rt = renderTarget else { return }
+        D2DRenderTargetSetAntialiasMode(rt, state.antialiasing)
+        let textMode: Int32
+        if !state.antialiasing {
+            textMode = 0 // D2D1_TEXT_ANTIALIAS_MODE_ALIASED
+        } else if !state.fontSmoothing {
+            textMode = 1 // D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        } else {
+            textMode = 2 // D2D1_TEXT_ANTIALIAS_MODE_DEFAULT
+        }
+        D2DRenderTargetSetTextAntialiasMode(rt, textMode)
+        #endif
+    }
+
     public func drawGlyphRun(_ run: CGContext.GlyphRunCommand) {
         #if canImport(CDirect2D)
         guard let rt = renderTarget, isDrawing,
@@ -250,10 +292,11 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
         let d2dPositions = run.positions.map { D2DPoint(x: $0.x, y: $0.y) }
         let m = run.transform
         let matrix6: [Double] = [m.a, m.b, m.c, m.d, m.tx, m.ty]
+        let measuringMode: Int32 = antialiasState.fontSubpixelPositioning ? 0 : 1
         run.glyphs.withUnsafeBufferPointer { glyphBuf in
             d2dPositions.withUnsafeBufferPointer { posBuf in
                 matrix6.withUnsafeBufferPointer { matBuf in
-                    D2DRenderTargetDrawGlyphRun(
+                    D2DRenderTargetDrawGlyphRunWithMode(
                         rt,
                         face,
                         Float(run.fontSize),
@@ -261,7 +304,8 @@ public final class D2DNativeRenderTarget: D2DRenderTargetBackend, @unchecked Sen
                         posBuf.baseAddress,
                         UInt32(run.glyphs.count),
                         matBuf.baseAddress,
-                        d2dCol
+                        d2dCol,
+                        measuringMode
                     )
                 }
             }

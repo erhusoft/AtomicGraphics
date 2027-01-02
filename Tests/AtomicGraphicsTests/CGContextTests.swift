@@ -304,4 +304,128 @@ struct CGContextTests {
         // Interior body hole remains untouched white.
         #expect(target.pixels[12 * w + 12] == 0xFFFFFFFF)
     }
+
+    @Test func antialiasAndFontSmoothingStateFollowsCoreGraphicsRules() {
+        let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: 32, height: 32))
+        #expect(ctx.effectiveAntialiasState == .default)
+
+        // should* flags are saved and restored by saveGState/restoreGState.
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        ctx.setShouldSmoothFonts(false)
+        ctx.setShouldSubpixelPositionFonts(false)
+        ctx.setShouldSubpixelQuantizeFonts(false)
+        #expect(ctx.effectiveAntialiasState == CGContext.AntialiasState(
+            antialiasing: false,
+            fontSmoothing: false,
+            fontSubpixelPositioning: false,
+            fontSubpixelQuantization: false
+        ))
+        ctx.restoreGState()
+        #expect(ctx.effectiveAntialiasState == .default)
+
+        // allows* flags persist across restoreGState.
+        ctx.saveGState()
+        ctx.setAllowsAntialiasing(false)
+        ctx.setAllowsFontSmoothing(false)
+        ctx.setAllowsFontSubpixelPositioning(false)
+        ctx.setAllowsFontSubpixelQuantization(false)
+        ctx.restoreGState()
+        #expect(ctx.effectiveAntialiasState == CGContext.AntialiasState(
+            antialiasing: false,
+            fontSmoothing: false,
+            fontSubpixelPositioning: false,
+            fontSubpixelQuantization: false
+        ))
+
+        // Software rasterizer honors aliased vs antialiased fillPath.
+        let triangle = CGPath()
+        triangle.move(to: CGPoint(x: 4, y: 4))
+        triangle.addLine(to: CGPoint(x: 28, y: 12))
+        triangle.addLine(to: CGPoint(x: 10, y: 28))
+        triangle.closeSubpath()
+
+        func countGray(_ antialias: Bool) -> (gray: Int, black: Int) {
+            let t = SoftwarePixelBufferRenderTarget(width: 32, height: 32)
+            let c = CGContext(bounds: CGRect(x: 0, y: 0, width: 32, height: 32), renderTarget: t)
+            t.beginDraw()
+            t.clear(color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            c.setShouldAntialias(antialias)
+            c.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            c.fillPath(triangle)
+            c.flush()
+            _ = t.endDraw()
+            var gray = 0, black = 0
+            for px in t.pixels {
+                let r = (px >> 16) & 0xFF
+                if r == 0 { black += 1 }
+                else if r < 255 { gray += 1 }
+            }
+            return (gray, black)
+        }
+
+        let aliased = countGray(false)
+        let smooth = countGray(true)
+        #expect(aliased.gray == 0 && aliased.black > 100)
+        #expect(smooth.gray > 30 && smooth.black > 100)
+    }
+
+    #if os(Windows)
+    @Test func direct2DHonorsAntialiasAndTextAntialiasModes() {
+        let triangle = CGPath()
+        triangle.move(to: CGPoint(x: 4, y: 4))
+        triangle.addLine(to: CGPoint(x: 28, y: 12))
+        triangle.addLine(to: CGPoint(x: 10, y: 28))
+        triangle.closeSubpath()
+
+        func renderD2D(antialias: Bool, drawText: Bool) -> (gray: Int, black: Int) {
+            guard let target = D2DNativeRenderTarget(offscreenSize: CGSize(width: 48, height: 32)) else {
+                Issue.record("Failed to create offscreen Direct2D target")
+                return (0, 0)
+            }
+            let ctx = CGContext(bounds: CGRect(x: 0, y: 0, width: 48, height: 32), renderTarget: target)
+            target.beginDraw()
+            target.clear(color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.setShouldAntialias(antialias)
+            ctx.setShouldSmoothFonts(false)
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            if drawText {
+                if let font = CGFont("Segoe UI") ?? CGFont("Arial") {
+                    let gA = font.glyph(for: "A")
+                    let gO = font.glyph(for: "O")
+                    ctx.setFont(font)
+                    ctx.setFontSize(22)
+                    ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                    ctx.textPosition = CGPoint(x: 4, y: 24)
+                    ctx.showGlyphs([gA, gO], at: [CGPoint(x: 0, y: 0), CGPoint(x: 16, y: 0)])
+                }
+            } else {
+                ctx.fillPath(triangle)
+            }
+            ctx.flush()
+            #expect(target.endDraw() == true)
+            guard let bgra = target.readOffscreenBGRA() else {
+                Issue.record("Failed to read WIC offscreen pixels")
+                return (0, 0)
+            }
+            var gray = 0, black = 0
+            for i in stride(from: 0, to: bgra.count, by: 4) {
+                let r = bgra[i + 2]
+                if r == 0 { black += 1 }
+                else if r < 255 { gray += 1 }
+            }
+            return (gray, black)
+        }
+
+        let d2dAliased = renderD2D(antialias: false, drawText: false)
+        let d2dSmooth = renderD2D(antialias: true, drawText: false)
+        #expect(d2dAliased.gray == 0 && d2dAliased.black > 100)
+        #expect(d2dSmooth.gray > 20 && d2dSmooth.black > 100)
+
+        let textAliased = renderD2D(antialias: false, drawText: true)
+        let textGrayscale = renderD2D(antialias: true, drawText: true)
+        #expect(textAliased.gray == 0 && textAliased.black > 30)
+        #expect(textGrayscale.gray > 20)
+    }
+    #endif
 }

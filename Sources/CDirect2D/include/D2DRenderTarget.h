@@ -102,6 +102,12 @@ void* D2DFontFaceCreateByName(const wchar_t* familyName);
 /// Returns the glyph index for a Unicode code point in an `IDWriteFontFace*` (0 if missing or unavailable).
 uint16_t D2DFontFaceGetGlyphIndex(void* fontFace, uint32_t codePoint);
 
+/// Sets the antialias mode for geometry and shapes (true = per-primitive, false = aliased).
+void D2DRenderTargetSetAntialiasMode(D2DRenderTargetRef target, bool antialiased);
+
+/// Sets the text antialias mode: 0 = aliased, 1 = grayscale, 2 = default (ClearType when supported).
+void D2DRenderTargetSetTextAntialiasMode(D2DRenderTargetRef target, int32_t mode);
+
 /// Draws positioned glyphs of an `IDWriteFontFace*` with a 6-element CoreGraphics affine transform `[a, b, c, d, tx, ty]`
 /// mapping Y-up CoreText glyph space to the render target's coordinate space.
 void D2DRenderTargetDrawGlyphRun(
@@ -114,6 +120,26 @@ void D2DRenderTargetDrawGlyphRun(
     const double* matrix6,
     D2DColor color
 );
+
+/// As `D2DRenderTargetDrawGlyphRun`, selecting the DirectWrite measuring mode:
+/// 0 = DWRITE_MEASURING_MODE_NATURAL, 1 = DWRITE_MEASURING_MODE_GDI_CLASSIC, 2 = DWRITE_MEASURING_MODE_GDI_NATURAL.
+void D2DRenderTargetDrawGlyphRunWithMode(
+    D2DRenderTargetRef target,
+    void* fontFace,
+    float fontSize,
+    const uint16_t* glyphs,
+    const D2DPoint* positions,
+    uint32_t count,
+    const double* matrix6,
+    D2DColor color,
+    int32_t measuringMode
+);
+
+/// Creates a software/WIC offscreen Direct2D render target (premultiplied BGRA8) for pixel readback and tests.
+D2DRenderTargetRef D2DRenderTargetCreateWicOffscreen(int32_t width, int32_t height);
+
+/// Copies the premultiplied BGRA8 pixels of a WIC offscreen render target created by `D2DRenderTargetCreateWicOffscreen`.
+bool D2DRenderTargetReadWicPixels(D2DRenderTargetRef target, uint8_t* outBGRA, uint32_t rowBytes);
 
 #ifdef __cplusplus
 }

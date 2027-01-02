@@ -23,6 +23,57 @@ public final class CGContext: @unchecked Sendable {
         }
     }
 
+    /// Effective antialiasing and font smoothing flags (`allows* && should*`) sent to render backends.
+    public struct AntialiasState: Sendable, Equatable {
+        public var antialiasing: Bool
+        public var fontSmoothing: Bool
+        public var fontSubpixelPositioning: Bool
+        public var fontSubpixelQuantization: Bool
+
+        public static let `default` = AntialiasState(
+            antialiasing: true,
+            fontSmoothing: true,
+            fontSubpixelPositioning: true,
+            fontSubpixelQuantization: true
+        )
+
+        public init(
+            antialiasing: Bool = true,
+            fontSmoothing: Bool = true,
+            fontSubpixelPositioning: Bool = true,
+            fontSubpixelQuantization: Bool = true
+        ) {
+            self.antialiasing = antialiasing
+            self.fontSmoothing = fontSmoothing
+            self.fontSubpixelPositioning = fontSubpixelPositioning
+            self.fontSubpixelQuantization = fontSubpixelQuantization
+        }
+    }
+
+    // CoreGraphics `allows*` settings are context-level (NOT saved/restored by saveGState/restoreGState).
+    private var allowsAntialiasingFlag: Bool = true
+    private var allowsFontSmoothingFlag: Bool = true
+    private var allowsFontSubpixelPositioningFlag: Bool = true
+    private var allowsFontSubpixelQuantizationFlag: Bool = true
+
+    // CoreGraphics `should*` settings ARE part of the graphics state (saved/restored by saveGState/restoreGState).
+    private var shouldAntialiasFlag: Bool = true
+    private var shouldSmoothFontsFlag: Bool = true
+    private var shouldSubpixelPositionFontsFlag: Bool = true
+    private var shouldSubpixelQuantizeFontsFlag: Bool = true
+
+    /// The effective antialiasing and font smoothing flags currently in effect (`allows && should`).
+    public var effectiveAntialiasState: AntialiasState {
+        AntialiasState(
+            antialiasing: allowsAntialiasingFlag && shouldAntialiasFlag,
+            fontSmoothing: allowsFontSmoothingFlag && shouldSmoothFontsFlag,
+            fontSubpixelPositioning: allowsFontSubpixelPositioningFlag && shouldSubpixelPositionFontsFlag,
+            fontSubpixelQuantization: allowsFontSubpixelQuantizationFlag && shouldSubpixelQuantizeFontsFlag
+        )
+    }
+
+    private var lastRecordedAntialiasState: AntialiasState = .default
+
     private struct GState {
         var fill: CGColor
         var stroke: CGColor
@@ -31,6 +82,10 @@ public final class CGContext: @unchecked Sendable {
         var transform: CGAffineTransform
         var font: CGFont?
         var fontSize: Double
+        var shouldAntialias: Bool
+        var shouldSmoothFonts: Bool
+        var shouldSubpixelPositionFonts: Bool
+        var shouldSubpixelQuantizeFonts: Bool
     }
 
     private var gstateStack: [GState] = []
@@ -42,6 +97,14 @@ public final class CGContext: @unchecked Sendable {
         self.renderTarget = renderTarget
     }
 
+    private func recordAntialiasStateIfChanged() {
+        let state = effectiveAntialiasState
+        if state != lastRecordedAntialiasState {
+            lastRecordedAntialiasState = state
+            indexedSideOps.append((drawingCommands.count, .antialiasState(state)))
+        }
+    }
+
     public func saveGState() {
         gstateStack.append(GState(
             fill: fillColor,
@@ -50,7 +113,11 @@ public final class CGContext: @unchecked Sendable {
             alpha: alpha,
             transform: transform,
             font: font,
-            fontSize: fontSize
+            fontSize: fontSize,
+            shouldAntialias: shouldAntialiasFlag,
+            shouldSmoothFonts: shouldSmoothFontsFlag,
+            shouldSubpixelPositionFonts: shouldSubpixelPositionFontsFlag,
+            shouldSubpixelQuantizeFonts: shouldSubpixelQuantizeFontsFlag
         ))
     }
 
@@ -63,6 +130,11 @@ public final class CGContext: @unchecked Sendable {
         self.transform = state.transform
         self.font = state.font
         self.fontSize = state.fontSize
+        self.shouldAntialiasFlag = state.shouldAntialias
+        self.shouldSmoothFontsFlag = state.shouldSmoothFonts
+        self.shouldSubpixelPositionFontsFlag = state.shouldSubpixelPositionFonts
+        self.shouldSubpixelQuantizeFontsFlag = state.shouldSubpixelQuantizeFonts
+        recordAntialiasStateIfChanged()
     }
 
     public func setFillColor(_ color: CGColor) { self.fillColor = color }
@@ -71,6 +143,62 @@ public final class CGContext: @unchecked Sendable {
     public func setAlpha(_ alpha: Double) { self.alpha = alpha }
     public func setFont(_ font: CGFont) { self.font = font }
     public func setFontSize(_ size: Double) { self.fontSize = size }
+
+    /// Sets whether antialiasing is allowed for this context (`CoreGraphics.CGContext.setAllowsAntialiasing`).
+    /// Not part of the saved graphics state.
+    public func setAllowsAntialiasing(_ allowsAntialiasing: Bool) {
+        allowsAntialiasingFlag = allowsAntialiasing
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether antialiasing should be used (`CoreGraphics.CGContext.setShouldAntialias`).
+    /// Saved and restored by `saveGState()` / `restoreGState()`.
+    public func setShouldAntialias(_ shouldAntialias: Bool) {
+        shouldAntialiasFlag = shouldAntialias
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether font smoothing is allowed for this context (`CoreGraphics.CGContext.setAllowsFontSmoothing`).
+    /// Not part of the saved graphics state.
+    public func setAllowsFontSmoothing(_ allowsFontSmoothing: Bool) {
+        allowsFontSmoothingFlag = allowsFontSmoothing
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether font smoothing should be used (`CoreGraphics.CGContext.setShouldSmoothFonts`).
+    /// Saved and restored by `saveGState()` / `restoreGState()`.
+    public func setShouldSmoothFonts(_ shouldSmoothFonts: Bool) {
+        shouldSmoothFontsFlag = shouldSmoothFonts
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether subpixel glyph positioning is allowed (`CoreGraphics.CGContext.setAllowsFontSubpixelPositioning`).
+    /// Not part of the saved graphics state.
+    public func setAllowsFontSubpixelPositioning(_ allowsFontSubpixelPositioning: Bool) {
+        allowsFontSubpixelPositioningFlag = allowsFontSubpixelPositioning
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether subpixel glyph positioning should be used (`CoreGraphics.CGContext.setShouldSubpixelPositionFonts`).
+    /// Saved and restored by `saveGState()` / `restoreGState()`.
+    public func setShouldSubpixelPositionFonts(_ shouldSubpixelPositionFonts: Bool) {
+        shouldSubpixelPositionFontsFlag = shouldSubpixelPositionFonts
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether subpixel glyph quantization is allowed (`CoreGraphics.CGContext.setAllowsFontSubpixelQuantization`).
+    /// Not part of the saved graphics state.
+    public func setAllowsFontSubpixelQuantization(_ allowsFontSubpixelQuantization: Bool) {
+        allowsFontSubpixelQuantizationFlag = allowsFontSubpixelQuantization
+        recordAntialiasStateIfChanged()
+    }
+
+    /// Sets whether subpixel glyph quantization should be used (`CoreGraphics.CGContext.setShouldSubpixelQuantizeFonts`).
+    /// Saved and restored by `saveGState()` / `restoreGState()`.
+    public func setShouldSubpixelQuantizeFonts(_ shouldSubpixelQuantizeFonts: Bool) {
+        shouldSubpixelQuantizeFontsFlag = shouldSubpixelQuantizeFonts
+        recordAntialiasStateIfChanged()
+    }
 
     public var ctm: CGAffineTransform { transform }
 
@@ -435,9 +563,14 @@ public final class CGContext: @unchecked Sendable {
         }
     }
 
+    private enum SideOperation: Sendable {
+        case glyphRun(GlyphRunCommand)
+        case antialiasState(AntialiasState)
+    }
+
     public private(set) var drawingCommands: [DrawingCommand] = []
     public private(set) var glyphRuns: [GlyphRunCommand] = []
-    private var indexedGlyphRuns: [(commandIndex: Int, run: GlyphRunCommand)] = []
+    private var indexedSideOps: [(commandIndex: Int, op: SideOperation)] = []
 
     /// Records positioned glyphs of the current `font` and `fontSize` (`CoreGraphics.CGContext.showGlyphs(_:at:)`).
     public func showGlyphs(_ glyphs: [CGGlyph], at positions: [CGPoint]) {
@@ -452,13 +585,19 @@ public final class CGContext: @unchecked Sendable {
             alpha: alpha
         )
         glyphRuns.append(run)
-        indexedGlyphRuns.append((drawingCommands.count, run))
+        indexedSideOps.append((drawingCommands.count, .glyphRun(run)))
     }
 
     public func clearCommands() {
         drawingCommands.removeAll(keepingCapacity: true)
         glyphRuns.removeAll(keepingCapacity: true)
-        indexedGlyphRuns.removeAll(keepingCapacity: true)
+        indexedSideOps.removeAll(keepingCapacity: true)
+        let current = effectiveAntialiasState
+        lastRecordedAntialiasState = .default
+        if current != .default {
+            lastRecordedAntialiasState = current
+            indexedSideOps.append((0, .antialiasState(current)))
+        }
     }
 
     public func fillRoundedRect(in rect: CGRect, cornerRadius: Double) {
@@ -485,14 +624,14 @@ public final class CGContext: @unchecked Sendable {
         drawingCommands.append(.drawText(text, effectiveRect, fontName, effectiveSize, fillColor))
     }
 
-    /// Replays all recorded drawing commands and glyph runs onto `target` in exact paint order,
+    /// Replays all recorded drawing commands, antialias state changes, and glyph runs onto `target` in exact paint order,
     /// optionally translated by `offset`.
     public func execute(on target: any D2DRenderTargetBackend, translatedBy offset: CGPoint = .zero) {
         let hasOffset = offset.x != 0 || offset.y != 0
         let commands = hasOffset
             ? drawingCommands.map { Self.translated($0, by: offset) }
             : drawingCommands
-        if indexedGlyphRuns.isEmpty {
+        if indexedSideOps.isEmpty {
             if !commands.isEmpty {
                 target.execute(commands: commands)
             }
@@ -500,19 +639,28 @@ public final class CGContext: @unchecked Sendable {
         }
         let shift = CGAffineTransform(translationX: offset.x, y: offset.y)
         var cursor = 0
-        for entry in indexedGlyphRuns {
+        var touchedAntialias = false
+        for entry in indexedSideOps {
             if entry.commandIndex > cursor {
                 target.execute(commands: Array(commands[cursor..<entry.commandIndex]))
                 cursor = entry.commandIndex
             }
-            var run = entry.run
-            if hasOffset {
-                run.transform = run.transform.concatenating(shift)
+            switch entry.op {
+            case .glyphRun(var run):
+                if hasOffset {
+                    run.transform = run.transform.concatenating(shift)
+                }
+                target.drawGlyphRun(run)
+            case .antialiasState(let state):
+                touchedAntialias = true
+                target.setAntialiasState(state)
             }
-            target.drawGlyphRun(run)
         }
         if cursor < commands.count {
             target.execute(commands: Array(commands[cursor..<commands.count]))
+        }
+        if touchedAntialias {
+            target.setAntialiasState(.default)
         }
     }
 

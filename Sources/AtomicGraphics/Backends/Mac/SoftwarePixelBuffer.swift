@@ -30,6 +30,12 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
     private var offsetY = 0.0
     /// Each open group of opacity: the pixels drawn before it began, and its opacity.
     private var opacityStack: [(saved: [UInt32], opacity: Double)] = []
+    /// Current effective antialias and font smoothing state.
+    private var antialiasState: CGContext.AntialiasState = .default
+
+    public func setAntialiasState(_ state: CGContext.AntialiasState) {
+        antialiasState = state
+    }
 
     /// Where a point of the drawing lands on the buffer: moved by the translations in effect, and scaled.
     @inline(__always) private func device(_ point: CGPoint) -> CGPoint {
@@ -96,6 +102,7 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         offsetX = 0
         offsetY = 0
         opacityStack.removeAll()
+        antialiasState = .default
     }
 
     public func endDraw() -> Bool {
@@ -815,6 +822,56 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
         let maxXBound = Int(ceil(max(0, min(Double(width), allPoints.map(\.x).max() ?? 0))))
         guard minXBound < maxXBound else { return }
 
+        if !antialiasState.antialiasing {
+            // Aliased fill: single binary sample at each pixel center (x + 0.5, y + 0.5), matching CoreGraphics.
+            var crossings: [(x: Double, delta: Int)] = []
+            for y in minY..<maxY {
+                let scanY = Double(y) + 0.5
+                crossings.removeAll(keepingCapacity: true)
+                for points in subpaths where points.count > 1 {
+                    for index in points.indices {
+                        let start = points[index]
+                        let end = points[(index + 1) % points.count]
+                        let upward = start.y <= scanY && end.y > scanY
+                        let downward = end.y <= scanY && start.y > scanY
+                        guard upward || downward else { continue }
+                        let fraction = (scanY - start.y) / (end.y - start.y)
+                        crossings.append((start.x + fraction * (end.x - start.x), upward ? 1 : -1))
+                    }
+                }
+                guard crossings.count > 1 else { continue }
+                crossings.sort { $0.x < $1.x }
+                func fillBinarySpan(left: Double, right: Double) {
+                    let firstX = max(minXBound, Int(ceil(left - 0.5)))
+                    let lastX = min(maxXBound - 1, Int(floor(right - 0.5)))
+                    guard firstX <= lastX else { return }
+                    for x in firstX...lastX {
+                        blendPixel(x: x, y: y, srcColor: color, srcAlpha: alpha)
+                    }
+                }
+                if evenOdd {
+                    for index in stride(from: 0, to: crossings.count - 1, by: 2) {
+                        fillBinarySpan(left: crossings[index].x, right: crossings[index + 1].x)
+                    }
+                } else {
+                    var winding = 0
+                    var spanStart: Double?
+                    for crossing in crossings {
+                        let wasInside = winding != 0
+                        winding += crossing.delta
+                        let isInside = winding != 0
+                        if !wasInside && isInside {
+                            spanStart = crossing.x
+                        } else if wasInside && !isInside, let left = spanStart {
+                            fillBinarySpan(left: left, right: crossing.x)
+                            spanStart = nil
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         let subSamples = 8
         let invSamples = 1.0 / Double(subSamples)
         let spanWidth = maxXBound - minXBound
@@ -1034,6 +1091,15 @@ public final class SoftwarePixelBufferRenderTarget: D2DRenderTargetBackend, @unc
 
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
+        let cg = context.cgContext
+        cg.setAllowsAntialiasing(antialiasState.antialiasing)
+        cg.setShouldAntialias(antialiasState.antialiasing)
+        cg.setAllowsFontSmoothing(antialiasState.fontSmoothing)
+        cg.setShouldSmoothFonts(antialiasState.fontSmoothing)
+        cg.setAllowsFontSubpixelPositioning(antialiasState.fontSubpixelPositioning)
+        cg.setShouldSubpixelPositionFonts(antialiasState.fontSubpixelPositioning)
+        cg.setAllowsFontSubpixelQuantization(antialiasState.fontSubpixelQuantization)
+        cg.setShouldSubpixelQuantizeFonts(antialiasState.fontSubpixelQuantization)
         (text as NSString).draw(
             at: CoreGraphics.CGPoint(x: 0, y: 0),
             withAttributes: [.font: font, .foregroundColor: foregroundColor]

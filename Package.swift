@@ -64,7 +64,8 @@ let package = Package(
                 .linkedLibrary("dxguid", .when(platforms: [.windows])),
                 .linkedLibrary("ole32", .when(platforms: [.windows])),
                 .linkedLibrary("user32", .when(platforms: [.windows])),
-                .linkedLibrary("gdi32", .when(platforms: [.windows]))
+                .linkedLibrary("gdi32", .when(platforms: [.windows])),
+                .linkedLibrary("windowscodecs", .when(platforms: [.windows]))
             ]
         ),
         .target(

@@ -414,5 +414,100 @@ struct CGContextParityTests {
         #expect(meanDiff < 3.0)
         #expect(maxDiff < 35)
     }
+
+    @Test func antialiasingAndFontSmoothingSemanticsMatchCoreGraphics() {
+        let w = 32, h = 32
+        func grayAndBlack(_ bytes: [UInt8]) -> (gray: Int, black: Int) {
+            var gray = 0, black = 0
+            for y in 0..<h {
+                for x in 0..<w {
+                    let r = redChannel(bytes, width: w, x: x, y: y)
+                    if r == 0 { black += 1 }
+                    else if r < 255 { gray += 1 }
+                }
+            }
+            return (gray, black)
+        }
+        func drawNativeTriangle(_ ctx: CoreGraphics.CGContext) {
+            ctx.setFillColor(CoreGraphics.CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+            ctx.move(to: CoreGraphics.CGPoint(x: 4, y: 4))
+            ctx.addLine(to: CoreGraphics.CGPoint(x: 28, y: 12))
+            ctx.addLine(to: CoreGraphics.CGPoint(x: 10, y: 28))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        func drawOurTriangle(_ ctx: AtomicGraphics.CGContext) {
+            let p = AtomicGraphics.CGPath()
+            p.move(to: AtomicGraphics.CGPoint(x: 4, y: 4))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 28, y: 12))
+            p.addLine(to: AtomicGraphics.CGPoint(x: 10, y: 28))
+            p.closeSubpath()
+            ctx.setFillColor(AtomicGraphics.CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fillPath(p)
+        }
+
+        // 1. Default: antialiased (intermediate gray edge pixels).
+        let nDefault = grayAndBlack(renderNative(width: w, height: h) { drawNativeTriangle($0) })
+        let oDefault = grayAndBlack(renderOurs(width: w, height: h) { drawOurTriangle($0) })
+        #expect(nDefault.gray > 30 && nDefault.black > 100)
+        #expect(oDefault.gray > 30 && oDefault.black > 100)
+
+        // 2. shouldAntialias IS saved/restored by saveGState/restoreGState.
+        let nShouldRestored = grayAndBlack(renderNative(width: w, height: h) { ctx in
+            ctx.saveGState()
+            ctx.setShouldAntialias(false)
+            ctx.restoreGState()
+            drawNativeTriangle(ctx)
+        })
+        let oShouldRestored = grayAndBlack(renderOurs(width: w, height: h) { ctx in
+            ctx.saveGState()
+            ctx.setShouldAntialias(false)
+            ctx.restoreGState()
+            drawOurTriangle(ctx)
+        })
+        #expect(nShouldRestored.gray > 30)
+        #expect(oShouldRestored.gray > 30)
+
+        // 3. allowsAntialiasing is NOT saved/restored by saveGState/restoreGState.
+        let nAllowsPersisted = grayAndBlack(renderNative(width: w, height: h) { ctx in
+            ctx.saveGState()
+            ctx.setAllowsAntialiasing(false)
+            ctx.restoreGState()
+            drawNativeTriangle(ctx)
+        })
+        let oAllowsPersisted = grayAndBlack(renderOurs(width: w, height: h) { ctx in
+            ctx.saveGState()
+            ctx.setAllowsAntialiasing(false)
+            ctx.restoreGState()
+            drawOurTriangle(ctx)
+        })
+        #expect(nAllowsPersisted.gray == 0 && nAllowsPersisted.black > 100)
+        #expect(oAllowsPersisted.gray == 0 && oAllowsPersisted.black > 100)
+
+        // 4. Effective AA is logical AND: allows=false && should=true -> aliased; allows=true && should=false -> aliased.
+        let nAllowsFalse = grayAndBlack(renderNative(width: w, height: h) { ctx in
+            ctx.setAllowsAntialiasing(false)
+            ctx.setShouldAntialias(true)
+            drawNativeTriangle(ctx)
+        })
+        let oAllowsFalse = grayAndBlack(renderOurs(width: w, height: h) { ctx in
+            ctx.setAllowsAntialiasing(false)
+            ctx.setShouldAntialias(true)
+            drawOurTriangle(ctx)
+        })
+        #expect(nAllowsFalse.gray == 0 && oAllowsFalse.gray == 0)
+
+        let nShouldFalse = grayAndBlack(renderNative(width: w, height: h) { ctx in
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(false)
+            drawNativeTriangle(ctx)
+        })
+        let oShouldFalse = grayAndBlack(renderOurs(width: w, height: h) { ctx in
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(false)
+            drawOurTriangle(ctx)
+        })
+        #expect(nShouldFalse.gray == 0 && oShouldFalse.gray == 0)
+    }
 }
 #endif
